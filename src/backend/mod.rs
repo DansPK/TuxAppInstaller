@@ -963,4 +963,59 @@ mod tests {
         }
         println!("full update: {:?}", full_update_cmds(&b));
     }
+
+    /// Really installs, updates and removes an npm package, running the
+    /// commands laih builds (with auto-answer on). Only for throwaway
+    /// containers: needs LAIH_LIVE_INSTALL=1.
+    /// `LAIH_LIVE_INSTALL=1 cargo test -- --ignored live_npm_install --nocapture`
+    #[test]
+    #[ignore]
+    fn live_npm_install() {
+        if std::env::var("LAIH_LIVE_INSTALL").as_deref() != Ok("1") {
+            eprintln!("skipped: set LAIH_LIVE_INSTALL=1 (it installs packages)");
+            return;
+        }
+        let run = |cmds: Cmds| {
+            for c in auto_yes(&cmds) {
+                println!("$ {}", c.join(" "));
+                let st = std::process::Command::new(&c[0]).args(&c[1..]).status().unwrap();
+                assert!(st.success(), "{c:?} failed: {st}");
+            }
+        };
+        let npm_names = |b: &Backends| -> Vec<String> {
+            let (all, errors) = within(None, || installed(b));
+            assert!(errors.is_empty(), "installed: {errors:?}");
+            all.into_iter()
+                .filter(|p| p.source == Source::Npm)
+                .map(|p| format!("{} {}", p.name, p.version))
+                .collect()
+        };
+        let b = Backends::detect();
+        assert!(b.npm, "npm not found");
+        println!("before: {:?}", npm_names(&b));
+
+        // An old version, so there is an update to find.
+        let mut old = Package::new(Source::Npm, "npm", "cowsay@1.5.0", "", "", false);
+        run(install_cmds(&b, std::slice::from_ref(&old)).unwrap());
+        old.name = "cowsay".into();
+        let after = npm_names(&b);
+        println!("after install: {after:?}");
+        assert!(after.contains(&"cowsay 1.5.0".to_string()));
+
+        let (ups, errors) = within(None, || updates_source(&b, Source::Npm));
+        assert!(errors.is_empty(), "updates: {errors:?}");
+        let up = ups.iter().find(|p| p.name == "cowsay").expect("cowsay update found");
+        println!("update: {} {} -> {:?}", up.name, up.version, up.new_version);
+        run(update_cmds(&b, std::slice::from_ref(up)).0);
+        let after = npm_names(&b);
+        println!("after update: {after:?}");
+        assert!(after.iter().any(|p| p.starts_with("cowsay ") && p != "cowsay 1.5.0"));
+
+        let (ups, _) = within(None, || updates_source(&b, Source::Npm));
+        assert!(!ups.iter().any(|p| p.name == "cowsay"), "still outdated: {ups:?}");
+        run(remove_cmds(&b, &[old]));
+        let after = npm_names(&b);
+        println!("after remove: {after:?}");
+        assert!(!after.iter().any(|p| p.starts_with("cowsay ")));
+    }
 }
