@@ -5,6 +5,7 @@
 //! functions; the `native!` macro dispatches to the one detected at startup.
 
 mod apk;
+mod appstream;
 mod apt;
 mod brew;
 mod choco;
@@ -24,6 +25,7 @@ mod zypper;
 
 use std::collections::HashSet;
 
+pub use appstream::{load as load_catalog, Catalog, CATEGORIES};
 pub(crate) use run::{output, report};
 pub use run::{shutdown, within, Job};
 pub use trust::{auto_yes, verify_cmds, warnings as trust_warnings};
@@ -542,6 +544,22 @@ pub fn search_source(b: &Backends, source: Source, query: &str) -> Vec<Package> 
         Source::Pip => pip::search(b, query),
         Source::Choco => choco::search(b, query),
     }
+}
+
+/// Apps of `category` from one source, to browse without a search query:
+/// repo and Flatpak apps from the catalogs, snaps from the store sections.
+pub fn browse_source(b: &Backends, catalog: &Catalog, source: Source, category: &str) -> Vec<Package> {
+    let installed = match source {
+        Source::Repo => match b.native {
+            Some(n) => native!(n, installed(b)),
+            None => Vec::new(),
+        },
+        Source::Flatpak => flatpak::installed(),
+        Source::Snap => return snap::browse(appstream::snap_sections(category)),
+        _ => return Vec::new(),
+    };
+    let installed: HashSet<String> = installed.into_iter().map(|p| p.name).collect();
+    catalog.browse(source, category, &installed)
 }
 
 /// Rank merged results and cap their number.

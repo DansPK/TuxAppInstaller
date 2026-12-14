@@ -40,47 +40,48 @@ impl View {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Filter {
-    All,
-    Repo,
-    Aur,
-    Flatpak,
-    Snap,
-    Brew,
-    Npm,
-    Pip,
-    Choco,
+/// What the list shows. Applied locally by `refilter`, without searching
+/// again (except a new category with an empty search box, which browses it).
+#[derive(Default)]
+pub struct Filter {
+    /// Sources shown; empty = all.
+    pub sources: Vec<Source>,
+    /// Search tab: only installed (Some(true)) or not installed (Some(false)) apps.
+    pub installed: Option<bool>,
+    /// Hide libraries, fonts, plugins, -dev and -doc packages.
+    pub apps_only: bool,
+    pub category: Option<&'static str>,
 }
 
 impl Filter {
-    pub fn label(self) -> &'static str {
-        match self {
-            Filter::All => "all",
-            Filter::Repo => "repo",
-            Filter::Aur => "aur",
-            Filter::Flatpak => "flatpak",
-            Filter::Snap => "snap",
-            Filter::Brew => "brew",
-            Filter::Npm => "npm",
-            Filter::Pip => "pip",
-            Filter::Choco => "choco",
+    /// Add or remove a source; all of them, or none, means all.
+    fn toggle_source(&mut self, s: Source, available: usize) {
+        match self.sources.iter().position(|&x| x == s) {
+            Some(i) => {
+                self.sources.remove(i);
+            }
+            None => self.sources.push(s),
+        }
+        if self.sources.len() >= available {
+            self.sources.clear();
         }
     }
+}
 
-    fn matches(self, s: Source) -> bool {
-        match self {
-            Filter::All => true,
-            Filter::Repo => s == Source::Repo,
-            Filter::Aur => s == Source::Aur,
-            Filter::Flatpak => s == Source::Flatpak,
-            Filter::Snap => s == Source::Snap,
-            Filter::Brew => s == Source::Brew,
-            Filter::Npm => s == Source::Npm,
-            Filter::Pip => s == Source::Pip,
-            Filter::Choco => s == Source::Choco,
-        }
-    }
+/// One line of the filter popup.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FilterRow {
+    AllSources,
+    Source(Source),
+    Installed,
+    AppsOnly,
+    Category,
+}
+
+/// The option after (`dir` 1) or before (-1) `cur` in `opts`, wrapping.
+fn step<T: Copy + PartialEq>(opts: &[T], cur: T, dir: isize) -> T {
+    let i = opts.iter().position(|&o| o == cur).unwrap_or(0) as isize;
+    opts[(i + dir).rem_euclid(opts.len() as isize) as usize]
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -160,6 +161,8 @@ enum Msg {
     },
     /// Known vulnerabilities, by `vuln::key`.
     Vulns(Vec<(String, backend::vuln::Check)>),
+    /// The AppStream catalogs (app categories), read once at startup.
+    Catalog(backend::Catalog, Vec<String>),
 }
 
 enum Action {
@@ -176,6 +179,13 @@ pub struct App {
     pub focus: Focus,
     pub view: View,
     pub filter: Filter,
+    /// Cursor row of the filter popup while it is open.
+    pub filter_popup: Option<usize>,
+    /// App categories (empty until the catalogs are read).
+    pub catalog: Arc<backend::Catalog>,
+    pub catalog_loading: bool,
+    /// Category the Search results were browsed for (empty search box).
+    browsed: Option<&'static str>,
     pub results: Vec<Package>,
     pub visible: Vec<usize>,
     pub list_state: ListState,
@@ -227,7 +237,11 @@ impl App {
             query: initial_query,
             focus: Focus::Search,
             view: View::Search,
-            filter: Filter::All,
+            filter: Filter::default(),
+            filter_popup: None,
+            catalog: Arc::default(),
+            catalog_loading: true,
+            browsed: None,
             results: Vec::new(),
             visible: Vec::new(),
             list_state: ListState::default(),
@@ -258,6 +272,11 @@ impl App {
             rx,
         };
         app.spawn_update_count();
+        let (b, tx) = (app.backends.clone(), app.tx.clone());
+        thread::spawn(move || {
+            let (catalog, errors) = backend::within(None, || backend::load_catalog(&b));
+            let _ = tx.send(Msg::Catalog(catalog, errors));
+        });
         if !app.query.is_empty() {
             app.start_search();
             app.focus = Focus::List;
@@ -265,21 +284,21 @@ impl App {
         app
     }
 
-    pub fn available_filters(&self) -> Vec<Filter> {
-        let mut f = vec![Filter::All];
-        for s in backend::search_sources(&self.backends) {
-            f.push(match s {
-                Source::Repo => Filter::Repo,
-                Source::Aur => Filter::Aur,
-                Source::Flatpak => Filter::Flatpak,
-                Source::Snap => Filter::Snap,
-                Source::Brew => Filter::Brew,
-                Source::Npm => Filter::Npm,
-                Source::Pip => Filter::Pip,
-                Source::Choco => Filter::Choco,
-            });
-        }
-        f
+    /// Sources on this machine, in header order (`2`–`9` pick them).
+    pub fn sources(&self) -> Vec<Source> {
+        backend::search_sources(&self.backends)
+    }
+
+    pub fn filter_rows(&self) -> Vec<FilterRow> {
+        let mut rows = vec![FilterRow::AllSources];
+        rows.extend(self.sources().into_iter().map(FilterRow::Source));
+        rows.extend([FilterRow::Installed, FilterRow::AppsOnly, FilterRow::Category]);
+        rows
+    }
+
+    /// The category being browsed, when the Search tab lists one.
+    pub fn browsing(&self) -> Option<&'static str> {
+        self.browsed.filter(|_| self.view == View::Search)
     }
 
     pub fn selected(&self) -> Option<&Package> {
@@ -332,6 +351,10 @@ impl App {
         let q = self.query.trim().to_string();
         self.last_searched = q.clone();
         self.bump_gen();
+        self.browsed = self.filter.category.filter(|_| q.is_empty());
+        if let Some(category) = self.browsed {
+            return self.browse(category);
+        }
         if q.chars().count() < MIN_QUERY {
             self.loading = false;
             self.results.clear();
@@ -346,6 +369,36 @@ impl App {
             let job = Job::new(&self.live_gen);
             thread::spawn(move || {
                 let (pkgs, errors) = backend::within(Some(job), || backend::search_source(&b, source, &q));
+                let _ = tx.send(Msg::Partial { gen, source, pkgs, errors });
+            });
+        }
+    }
+
+    /// List the apps of `category` (empty search box): repo and Flatpak apps
+    /// from the catalogs, snaps from the store sections.
+    fn browse(&mut self, category: &'static str) {
+        self.results.clear();
+        self.found = 0;
+        self.refilter();
+        self.loading = true;
+        if self.catalog_loading {
+            // Browsed again when the catalogs are read.
+            self.searching = 0;
+            return;
+        }
+        let sources: Vec<Source> = self
+            .sources()
+            .into_iter()
+            .filter(|s| matches!(s, Source::Repo | Source::Flatpak | Source::Snap))
+            .collect();
+        self.searching = sources.len();
+        self.loading = !sources.is_empty();
+        for source in sources {
+            let (gen, b, tx, cat) = (self.gen, self.backends.clone(), self.tx.clone(), self.catalog.clone());
+            let job = Job::new(&self.live_gen);
+            thread::spawn(move || {
+                let (pkgs, errors) =
+                    backend::within(Some(job), || backend::browse_source(&b, &cat, source, category));
                 let _ = tx.send(Msg::Partial { gen, source, pkgs, errors });
             });
         }
@@ -416,7 +469,7 @@ impl App {
                         self.found = pkgs.len();
                         self.results = pkgs;
                     }
-                    if self.view == View::Search {
+                    if self.view == View::Search && self.browsed.is_none() {
                         backend::sort_results(&mut self.results, &self.last_searched);
                     } else {
                         self.results.sort_by_cached_key(|p| p.display.to_lowercase());
@@ -434,6 +487,16 @@ impl App {
                 Msg::UpdateCount(n) => {
                     if self.update_count.is_none() {
                         self.update_count = Some(n);
+                    }
+                }
+                Msg::Catalog(catalog, errors) => {
+                    self.catalog = Arc::new(catalog);
+                    self.catalog_loading = false;
+                    self.show_errors("Reading app categories", &errors);
+                    if self.browsing().is_some() {
+                        self.start_search();
+                    } else if self.filter.apps_only || self.filter.category.is_some() {
+                        self.refilter();
                     }
                 }
                 Msg::Details { key, mut info, errors } => {
@@ -509,11 +572,17 @@ impl App {
     fn refilter(&mut self) {
         let q = self.query.trim().to_lowercase();
         let local = self.view != View::Search && !q.is_empty();
+        let f = &self.filter;
+        // Browsed apps are all in the category (snaps have no catalog data).
+        let category = f.category.filter(|_| self.browsing().is_none());
         let visible: Vec<usize> = self
             .results
             .iter()
             .enumerate()
-            .filter(|(_, p)| self.filter.matches(p.source))
+            .filter(|(_, p)| f.sources.is_empty() || f.sources.contains(&p.source))
+            .filter(|(_, p)| self.view != View::Search || f.installed.map_or(true, |i| p.installed == i))
+            .filter(|(_, p)| !f.apps_only || self.catalog.is_app(p))
+            .filter(|(_, p)| category.map_or(true, |c| self.catalog.categories(p).contains(&c)))
             .filter(|(_, p)| {
                 !local
                     || p.name.to_lowercase().contains(&q)
@@ -566,16 +635,65 @@ impl App {
         self.select((cur + delta).clamp(0, max) as usize);
     }
 
-    fn cycle_filter(&mut self) {
-        let f = self.available_filters();
-        let i = f.iter().position(|&x| x == self.filter).unwrap_or(0);
-        self.filter = f[(i + 1) % f.len()];
+    /// all -> first source -> ... -> last source -> all.
+    fn cycle_source(&mut self) {
+        let srcs = self.sources();
+        let next = match self.filter.sources.as_slice() {
+            [s] => srcs.iter().position(|x| x == s).map_or(0, |i| i + 2),
+            _ => 1,
+        };
+        self.set_source(next % (srcs.len() + 1));
+    }
+
+    /// Show one source: 0 = all, then the sources in header order.
+    fn set_source(&mut self, n: usize) {
+        match n.checked_sub(1) {
+            None => self.filter.sources.clear(),
+            Some(i) => match self.sources().get(i) {
+                Some(&s) => self.filter.sources = vec![s],
+                None => return,
+            },
+        }
         self.refilter();
     }
 
-    fn set_filter(&mut self, n: usize) {
-        if let Some(&f) = self.available_filters().get(n) {
-            self.filter = f;
+    /// Keys in the filter popup: move, change the row under the cursor, or close.
+    fn on_filter_key(&mut self, k: KeyEvent, row: usize) {
+        let rows = self.filter_rows();
+        let dir = match k.code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.filter_popup = Some(row.saturating_sub(1));
+                return;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.filter_popup = Some((row + 1).min(rows.len() - 1));
+                return;
+            }
+            KeyCode::Left | KeyCode::Char('h') => -1,
+            KeyCode::Right | KeyCode::Char('l' | ' ') | KeyCode::Enter => 1,
+            _ => {
+                self.filter_popup = None;
+                return;
+            }
+        };
+        let category = self.filter.category;
+        match rows[row] {
+            FilterRow::AllSources => self.filter.sources.clear(),
+            FilterRow::Source(s) => self.filter.toggle_source(s, self.sources().len()),
+            FilterRow::Installed => {
+                self.filter.installed = step(&[None, Some(true), Some(false)], self.filter.installed, dir)
+            }
+            FilterRow::AppsOnly => self.filter.apps_only = !self.filter.apps_only,
+            FilterRow::Category => {
+                let opts: Vec<_> =
+                    std::iter::once(None).chain(backend::CATEGORIES.iter().map(|c| Some(c.0))).collect();
+                self.filter.category = step(&opts, category, dir);
+            }
+        }
+        // A new category with an empty search box lists its apps.
+        if self.filter.category != category && self.view == View::Search && self.query.trim().is_empty() {
+            self.start_search();
+        } else {
             self.refilter();
         }
     }
@@ -601,7 +719,11 @@ impl App {
         match self.view {
             View::Installed => self.load_installed(),
             View::Updates if self.results.is_empty() => self.load_updates(),
-            View::Search if self.query.trim() != self.last_searched => {
+            // The category may have changed in another tab.
+            View::Search
+                if self.query.trim() != self.last_searched
+                    || self.filter.category.filter(|_| self.query.trim().is_empty()) != self.browsed =>
+            {
                 self.query_dirty = Some(Instant::now())
             }
             _ => {}
@@ -853,6 +975,10 @@ impl App {
             self.set_status("Cancelled", false);
             return Action::None;
         }
+        if let Some(row) = self.filter_popup {
+            self.on_filter_key(k, row);
+            return Action::None;
+        }
 
         match k.code {
             KeyCode::Up => self.move_sel(-1),
@@ -861,7 +987,8 @@ impl App {
             KeyCode::PageDown => self.detail_scroll = self.detail_scroll.saturating_add(5),
             KeyCode::Tab => self.switch_view(1),
             KeyCode::BackTab => self.switch_view(-1),
-            KeyCode::Char('f') if ctrl => self.cycle_filter(),
+            KeyCode::Char('f') if ctrl => self.cycle_source(),
+            KeyCode::Char('o') if ctrl => self.filter_popup = Some(0),
             _ => {
                 return match self.focus {
                     Focus::Search => self.on_search_key(k, ctrl),
@@ -974,8 +1101,8 @@ impl App {
                     self.set_status(format!("Cleared {n} marks"), false);
                 }
             }
-            KeyCode::Char('f') => self.cycle_filter(),
-            KeyCode::Char(c @ '1'..='9') => self.set_filter(c as usize - '1' as usize),
+            KeyCode::Char('f') => self.filter_popup = Some(0),
+            KeyCode::Char(c @ '1'..='9') => self.set_source(c as usize - '1' as usize),
             KeyCode::Char('R') => {
                 self.details.clear();
                 self.refresh();
@@ -1202,4 +1329,30 @@ fn main() -> io::Result<()> {
     backend::shutdown();
     ratatui::restore();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn toggling_sources() {
+        let mut f = Filter::default();
+        f.toggle_source(Source::Repo, 3);
+        f.toggle_source(Source::Flatpak, 3);
+        assert_eq!(f.sources, [Source::Repo, Source::Flatpak]);
+        f.toggle_source(Source::Aur, 3);
+        assert!(f.sources.is_empty(), "every source = all");
+        f.toggle_source(Source::Aur, 3);
+        f.toggle_source(Source::Aur, 3);
+        assert!(f.sources.is_empty(), "none = all");
+    }
+
+    #[test]
+    fn stepping_wraps() {
+        let opts = [None, Some(true), Some(false)];
+        assert_eq!(step(&opts, None, 1), Some(true));
+        assert_eq!(step(&opts, None, -1), Some(false));
+        assert_eq!(step(&opts, Some(false), 1), None);
+    }
 }
