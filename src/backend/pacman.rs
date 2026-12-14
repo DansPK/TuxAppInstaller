@@ -1,6 +1,7 @@
 //! Arch Linux: pacman, plus the AUR through yay / paru.
 
 use super::*;
+use std::collections::HashMap;
 
 /// Parse `pacman -Ss` / `yay -Ssa` style output:
 /// ```text
@@ -46,6 +47,37 @@ pub fn aur_search(b: &Backends, q: &str) -> Vec<Package> {
         }
         None => Vec::new(),
     }
+}
+
+/// `pacman -Sl` ("extra vim 9.2.1453-1 [installed]"): every package in the
+/// enabled repos -> (repo, version, installed). The first repo wins, as in pacman.
+fn parse_sl(out: &str) -> HashMap<String, (String, String, bool)> {
+    let mut sync = HashMap::new();
+    for l in out.lines() {
+        let mut f = l.split_whitespace();
+        if let (Some(repo), Some(name), Some(version)) = (f.next(), f.next(), f.next()) {
+            let installed = f.next().is_some_and(|m| m.starts_with("[installed"));
+            sync.entry(name.to_string()).or_insert((repo.to_string(), version.to_string(), installed));
+        }
+    }
+    sync
+}
+
+/// Catalog apps as pacman knows them: only those in an enabled repo (the
+/// catalog also lists multilib, and apps dropped since it was built), with
+/// the repo, version and installed state (dependencies too) of the sync databases.
+pub fn in_sync(pkgs: Vec<Package>) -> Vec<Package> {
+    keep_synced(pkgs, &parse_sl(&output("pacman", ["-Sl"])))
+}
+
+fn keep_synced(pkgs: Vec<Package>, sync: &HashMap<String, (String, String, bool)>) -> Vec<Package> {
+    pkgs.into_iter()
+        .filter_map(|mut p| {
+            let (repo, version, installed) = sync.get(&p.name)?;
+            (p.repo, p.version, p.installed) = (repo.clone(), version.clone(), *installed);
+            Some(p)
+        })
+        .collect()
 }
 
 /// Explicitly installed packages; foreign ones are labelled AUR.
@@ -319,6 +351,23 @@ mod tests {
             (p[0].source, p[0].name.as_str(), p[0].version.as_str()),
             (Source::Aur, "firefox-bin", "162.0-1")
         );
+    }
+
+    #[test]
+    fn browsed_apps_follow_the_sync_dbs() {
+        // `pacman -Sl` on Arch (multilib not enabled).
+        let sync = parse_sl(
+            "core acl 2.4.0-1 [installed]\nextra 0ad 0.28.0-4\nextra neovim 0.13.0-1 [installed]\n\
+             extra vim 9.2.1453-1 [installed]\n",
+        );
+        let app = |repo: &str, name: &str| Package::new(Source::Repo, repo, name, "", "", false);
+        let kept =
+            keep_synced(vec![app("extra", "0ad"), app("multilib", "steam"), app("extra", "neovim")], &sync);
+        let got: Vec<(&str, &str, &str, bool)> = kept
+            .iter()
+            .map(|p| (p.repo.as_str(), p.name.as_str(), p.version.as_str(), p.installed))
+            .collect();
+        assert_eq!(got, [("extra", "0ad", "0.28.0-4", false), ("extra", "neovim", "0.13.0-1", true)]);
     }
 
     #[test]

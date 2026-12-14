@@ -1,5 +1,5 @@
 use crate::backend::{vuln, Package, Source};
-use crate::{ActionKind, App, Confirm, Focus, View};
+use crate::{ActionKind, App, Confirm, FilterRow, Focus, View};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::{Line, Span};
@@ -54,6 +54,9 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if let Some(c) = &app.confirm {
         draw_confirm(f, c, app);
     }
+    if let Some(row) = app.filter_popup {
+        draw_filters(f, app, row);
+    }
     if app.show_help {
         draw_help(f);
     }
@@ -83,13 +86,23 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         (None, Some(_)) => "brew",
         (None, None) => "no system package manager",
     };
-    let mut right = vec![Span::styled(format!("{} · {pm}   ", b.distro), Style::new().fg(MUTED))];
-    for (i, flt) in app.available_filters().into_iter().enumerate() {
-        if i > 0 {
-            right.push(Span::styled(" · ", Style::new().fg(MUTED)));
-        }
-        let style = if flt == app.filter { Style::new().fg(ACCENT).bold() } else { Style::new().fg(MUTED) };
-        right.push(Span::styled(flt.label(), style));
+    let (on, off) = (Style::new().fg(ACCENT).bold(), Style::new().fg(MUTED));
+    let flt = &app.filter;
+    let mut right = vec![
+        Span::styled(format!("{} · {pm}   ", b.distro), off),
+        Span::styled("all", if flt.sources.is_empty() { on } else { off }),
+    ];
+    for s in app.sources() {
+        right.push(Span::styled(" · ", off));
+        right.push(Span::styled(s.label(), if flt.sources.contains(&s) { on } else { off }));
+    }
+    let installed = match flt.installed.filter(|_| app.view == View::Search) {
+        Some(true) => Some("installed"),
+        Some(false) => Some("not installed"),
+        None => None,
+    };
+    for extra in [installed, flt.apps_only.then_some("apps only"), flt.category].into_iter().flatten() {
+        right.push(Span::styled(format!("  {extra}"), on));
     }
     right.push(Span::raw(" "));
     f.render_widget(Line::from(right).alignment(Alignment::Right), area);
@@ -133,12 +146,17 @@ fn draw_search(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     let title = match app.view {
-        View::Search if app.found > app.results.len() => {
+        View::Search if app.found > app.visible.len() => {
             format!("Results ({} of {} found)", app.visible.len(), app.found)
         }
         View::Search => format!("Results ({})", app.visible.len()),
         View::Installed => format!("Installed ({})", app.visible.len()),
         View::Updates => format!("Updates ({})", app.visible.len()),
+    };
+    let title = match (app.browsing(), app.filter.category) {
+        (Some(c), _) => format!("{c} ({})", app.visible.len()),
+        (None, Some(c)) => format!("{title} · {c}: only apps with category data"),
+        (None, None) => title,
     };
     let mut block = panel(title, app.focus == Focus::List);
     if !app.marked.is_empty() {
@@ -158,13 +176,16 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
             "Loading…"
         } else if app.view == View::Updates && app.query.is_empty() {
             "✓ Everything is up to date"
+        } else if app.browsing().is_some() {
+            app.catalog.missing.as_deref().unwrap_or("No apps in this category")
         } else if app.view == View::Search && app.query.trim().chars().count() < 2 {
-            "Type at least 2 characters to search"
+            "Type at least 2 characters to search, or press ctrl-o to browse a category"
         } else {
             "No packages found"
         };
         let p = Paragraph::new(Line::from(Span::styled(msg, Style::new().fg(MUTED))))
             .alignment(Alignment::Center)
+            .wrap(Wrap { trim: true })
             .block(block);
         f.render_widget(p, area);
         return;
@@ -271,6 +292,14 @@ fn draw_details(f: &mut Frame, area: Rect, app: &mut App) {
         lines.push(Line::from(p.description.clone()));
         lines.push(Line::default());
     }
+    let categories = app.catalog.categories(p);
+    if !categories.is_empty() {
+        lines.push(Line::from(vec![
+            Span::styled("Categories  ", Style::new().fg(MUTED)),
+            Span::raw(categories.join(", ")),
+        ]));
+        lines.push(Line::default());
+    }
 
     match app.details.get(&p.key()) {
         None => lines.push(Line::from(Span::styled("Loading details…", Style::new().fg(MUTED)))),
@@ -328,7 +357,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             ("enter", "search"),
             ("↑↓", "move"),
             ("tab", other),
-            ("ctrl-f", "source"),
+            ("ctrl-o", "filters"),
             ("esc", "clear/quit"),
         ],
         Focus::List if app.view == View::Updates => vec![
@@ -348,7 +377,7 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
             ("c", "clear marks"),
             ("/", "search"),
             ("tab", other),
-            ("f", "source"),
+            ("f", "filters"),
             ("?", "help"),
             ("q", "quit"),
         ],
@@ -654,6 +683,60 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
     f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
 }
 
+fn draw_filters(f: &mut Frame, app: &App, cursor: usize) {
+    let flt = &app.filter;
+    let check = |on: bool| if on { "[x] " } else { "[ ] " };
+    let muted = Style::new().fg(MUTED);
+    let mut lines: Vec<Line> = app
+        .filter_rows()
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let (label, value) = match row {
+                FilterRow::AllSources => ("Sources", format!("{}all", check(flt.sources.is_empty()))),
+                FilterRow::Source(s) => ("", format!("{}{}", check(flt.sources.contains(&s)), s.label())),
+                FilterRow::Installed => {
+                    let v = match flt.installed {
+                        None => "all",
+                        Some(true) => "installed",
+                        Some(false) => "not installed",
+                    };
+                    ("Show", format!("‹ {v} ›  (Search tab)"))
+                }
+                FilterRow::AppsOnly => ("Apps only", check(flt.apps_only).trim_end().to_string()),
+                FilterRow::Category => ("Category", format!("‹ {} ›", flt.category.unwrap_or("any"))),
+            };
+            let style = if i == cursor { Style::new().bg(Color::DarkGray) } else { Style::new() };
+            Line::from(vec![Span::styled(format!("{label:<11}"), muted), Span::raw(value)]).style(style)
+        })
+        .collect();
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled("A category with an empty search box lists its apps.", muted)));
+    if app.catalog_loading {
+        lines.push(Line::from(Span::styled("Reading app categories…", muted)));
+    } else if let Some(m) = &app.catalog.missing {
+        lines.push(Line::from(Span::styled(m.clone(), Style::new().fg(Color::Yellow))));
+    }
+    lines.push(Line::default());
+    let key = Style::new().fg(ACCENT).bold();
+    lines.push(Line::from(vec![
+        Span::styled("↑↓", key),
+        Span::styled(" move   ", muted),
+        Span::styled("space ← →", key),
+        Span::styled(" change   ", muted),
+        Span::styled("esc", key),
+        Span::styled(" close", muted),
+    ]));
+
+    let width = 60u16;
+    let inner_w = (width - 4) as usize;
+    let height: usize = lines.iter().map(|l| l.width().max(1).div_ceil(inner_w)).sum::<usize>() + 2;
+    let area = centered(f.area(), width, height as u16);
+    f.render_widget(Clear, area);
+    let block = panel("Filters".into(), true).padding(ratatui::widgets::Padding::horizontal(1));
+    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+}
+
 fn draw_help(f: &mut Frame) {
     let rows = [
         ("Search box", ""),
@@ -674,15 +757,21 @@ fn draw_help(f: &mut Frame) {
         ("  u / U", "update marked or selected / update all"),
         ("  v", "verify installed files (checksums)"),
         ("  / or s", "back to search box"),
-        ("  f or 1-9", "filter by source"),
+        ("  f", "filters and categories"),
+        ("  1-9", "show one source (1 = all)"),
         ("  R", "refresh / re-check updates"),
         ("  q / esc", "quit"),
         ("", ""),
         ("Anywhere", ""),
         ("  tab / shift-tab", "switch Search / Installed / Updates"),
         ("  pgup / pgdn", "scroll details"),
+        ("  ctrl-o", "filters and categories"),
         ("  ctrl-f", "cycle source filter"),
         ("  ctrl-c", "quit"),
+        ("", ""),
+        ("Filters popup", ""),
+        ("  ↑↓ / space ← →", "move / change"),
+        ("  esc or f", "close"),
         ("", ""),
         ("Confirm popup", ""),
         ("  y / n", "go ahead / cancel"),

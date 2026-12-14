@@ -19,7 +19,7 @@ Run it with `laih` (or the full name `linux-app-install-helper`).
 │    flatpak Firefox  Fast, Private & Safe ││                                                            │
 │    repo    firefox-esr  Standalone web br││Fast, Private & Safe Web Browser                            │
 ╰──────────────────────────────────────────╯╰────────────────────────────────────────────────────────────╯
- space mark  i install  r remove  c clear marks  / search  tab installed  f source  ? help  q quit
+ space mark  i install  r remove  c clear marks  / search  tab installed  f filters  ? help  q quit
 ```
 
 ## Features
@@ -33,6 +33,12 @@ Run it with `laih` (or the full name `linux-app-install-helper`).
 - **Updates tab**: shows every app with a newer version (`current → new`). Update
   the ones you pick, or the whole system at once. The update count appears in the top bar.
 - **Installed tab**: browse and filter what you have installed.
+- **Categories and filters**: pick a category (Games, Graphics, Internet, Office,
+  Development, Multimedia, Education, Science, System, Utilities) with an empty search box
+  to list its apps without typing, or use it to narrow any list. Show several sources at
+  once (for example repo + flatpak), only installed or not installed apps, or apps only
+  (no libraries, `-dev`/`-doc` packages, fonts or plugins). Press `f`, or `ctrl-o` from the
+  search box; the active filters show in the top bar.
 - **Safe by design**: every action asks first and shows the exact command, then runs it
   in your terminal so you see the output and type your own password.
 - **See what comes along**: the install popup lists the packages an install adds and
@@ -191,7 +197,9 @@ Start typing to search. `✓` marks installed apps and `●` marks apps you've s
 | `a` | (confirm popup) turn auto-answering of prompts on or off |
 | `o` | (install popup) install the optional dependencies too, or not |
 | `tab` / `shift-tab` | switch between Search, Installed and Updates |
-| `f`, `1`–`9`, `ctrl-f` | filter by source (all / repo / aur / flatpak / snap / brew / choco / npm / pip) |
+| `f` / `ctrl-o` | filters: sources (several at once), installed / not installed, apps only, category. `f` used to cycle the source; `ctrl-f` still does |
+| `1`–`9` | show one source (`1` = all, then the sources in the order of the top bar) |
+| `ctrl-f` | cycle the source filter (all / repo / aur / flatpak / snap / brew / choco / npm / pip) |
 | `/` | back to the search box |
 | `pgup` / `pgdn` | scroll the details pane |
 | `R` | refresh / re-check for updates |
@@ -253,6 +261,16 @@ Notes for some distros:
 - **PyPI (pipx / pip)**: PyPI has no search API any more, so search finds a project
   only by its exact name (`httpie`, `black`…). pipx installs each app in its own
   environment and never needs root.
+- **Categories** come from the AppStream catalogs already on disk, read once in the
+  background: `/usr/share/swcatalog/xml` (Arch: `archlinux-appstream-data`, Fedora:
+  `appstream-data`), `/var/lib/swcatalog/yaml` (Debian / Ubuntu: `appstream`, refreshed by
+  `apt update`), the older `app-info` folders, and each Flatpak remote's `appstream.xml`.
+  Browsing a category lists those apps plus the matching Snap Store sections
+  (`snap find --section=games`…). On Arch it keeps the ones in your enabled repos
+  (`pacman -Sl`), so an app from a disabled `multilib` doesn't show up. Freedesktop categories map to the ten main ones
+  (AudioVideo → Multimedia, Network → Internet…). Apps only keeps what the catalogs list
+  as apps and, for anything else, hides names like `lib*`, `*-dev`, `*-doc`, `python3-*`,
+  `fonts-*` or `*-plugins`; npm and PyPI results are always kept.
 - If `sudo` isn't installed but `doas` is, `doas` is used. When run as root, no prefix
   is added. On Windows, `gsudo` is used when laih isn't already elevated.
 
@@ -323,6 +341,11 @@ and appear first. A lookup that fails says `? couldn't check: …`, never `✓`.
   advisories name source packages, so their sub-packages (`openssl-libs`) aren't matched.
   On openSUSE, installed packages and search results have no version, so only the
   details pane and the Updates tab are checked. Vulnerabilities aren't ranked by severity.
+- **Categories need AppStream data**: AUR, npm, PyPI, Homebrew and Chocolatey packages
+  have none, and most command line tools aren't in the catalogs, so they're hidden while a
+  category is chosen (the list title says so). Snaps get a category only when browsing.
+  Without the distro's catalog, the filter popup names the package to install (for example
+  `archlinux-appstream-data`). Categories on openSUSE, Alpine and Void are untested.
 - **Building from source needs Rust 1.77.2 or newer.**
 
 ### Next steps
@@ -352,6 +375,7 @@ The code is organized as:
   `yum.rs`, `zypper.rs`, `apk.rs`, `xbps.rs`, `flatpak.rs`, `snap.rs`, `brew.rs`,
   `choco.rs`, `npm.rs`, `pip.rs`)
 - `src/backend/json.rs`: a small JSON reader for the tools that print JSON
+- `src/backend/appstream.rs`: app categories and "apps only", from the AppStream catalogs on disk
 - `src/backend/trust.rs`: auto-answering prompts, signature/checksum checks and verify
 - `src/backend/vuln.rs`: known vulnerabilities (OSV.dev, Arch security tracker)
 - `src/backend/run.rs`: runs commands with a timeout and cancellation, and collects errors

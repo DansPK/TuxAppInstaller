@@ -45,6 +45,16 @@ fn parse_find(out: &str, installed: &HashMap<String, (String, String)>) -> Vec<P
         .collect()
 }
 
+/// Snaps in the store `sections` (browsing a category).
+pub fn browse(sections: &[&str]) -> Vec<Package> {
+    let installed = installed_map();
+    let found = sections
+        .iter()
+        .flat_map(|s| parse_find(&output("snap", ["find", &format!("--section={s}")]), &installed))
+        .collect();
+    dedupe(found)
+}
+
 /// Installed snaps, without bases, snapd and core runtimes.
 pub fn installed() -> Vec<Package> {
     user_snaps(installed_map())
@@ -127,6 +137,18 @@ mod tests {
         assert_eq!((p[0].name.as_str(), p[0].repo.as_str(), p[0].installed), ("firefox", "snap", true));
         assert_eq!(p[0].description, "Mozilla Firefox web browser");
         assert_eq!(p[1].repo, "classic");
+    }
+
+    #[test]
+    fn section_output() {
+        // `snap find --section=science` on Ubuntu 26.04.
+        let out = "Name                        Version               Publisher                      Notes    Summary\n\
+                   stellarium-daily            v26.3                 t4saha                         -        Desktop Planetarium\n\
+                   kstars                      3.7.6                 kde**                          -        KStars is a desktop planetarium for amateur and professional astronomers.\n";
+        let p = parse_find(out, &HashMap::new());
+        assert_eq!(p.len(), 2);
+        assert_eq!((p[1].name.as_str(), p[1].repo.as_str(), p[1].installed), ("kstars", "snap", false));
+        assert_eq!(p[0].description, "Desktop Planetarium");
     }
 
     #[test]

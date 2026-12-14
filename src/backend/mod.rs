@@ -5,6 +5,7 @@
 //! functions; the `native!` macro dispatches to the one detected at startup.
 
 mod apk;
+mod appstream;
 mod apt;
 mod brew;
 mod choco;
@@ -24,12 +25,13 @@ mod zypper;
 
 use std::collections::HashSet;
 
+pub use appstream::{load as load_catalog, Catalog, CATEGORIES};
 pub(crate) use run::{output, report};
 pub use run::{shutdown, within, Job};
 pub use trust::{auto_yes, verify_cmds, warnings as trust_warnings};
 
-/// Max number of search results kept (AUR / apt can return thousands).
-const MAX_RESULTS: usize = 500;
+/// Max number of search results shown (AUR / apt can return thousands).
+pub const MAX_RESULTS: usize = 500;
 
 /// A list of commands, each one an argv.
 pub type Cmds = Vec<Vec<String>>;
@@ -544,11 +546,30 @@ pub fn search_source(b: &Backends, source: Source, query: &str) -> Vec<Package> 
     }
 }
 
-/// Rank merged results and cap their number.
-pub fn sort_results(pkgs: &mut Vec<Package>, query: &str) {
+/// Apps of `category` from one source, to browse without a search query:
+/// repo and Flatpak apps from the catalogs, snaps from the store sections.
+pub fn browse_source(b: &Backends, catalog: &Catalog, source: Source, category: &str) -> Vec<Package> {
+    let installed = match source {
+        // pacman installs "repo/name": keep what the enabled repos really have.
+        Source::Repo if b.native == Some(Native::Pacman) => {
+            return pacman::in_sync(catalog.browse(source, category, &HashSet::new()))
+        }
+        Source::Repo => match b.native {
+            Some(n) => native!(n, installed(b)),
+            None => Vec::new(),
+        },
+        Source::Flatpak => flatpak::installed(),
+        Source::Snap => return snap::browse(appstream::snap_sections(category)),
+        _ => return Vec::new(),
+    };
+    let installed: HashSet<String> = installed.into_iter().map(|p| p.name).collect();
+    catalog.browse(source, category, &installed)
+}
+
+/// Rank merged results (all are kept, so the filters see past the cap).
+pub fn sort_results(pkgs: &mut [Package], query: &str) {
     let q = query.trim().to_lowercase();
     pkgs.sort_by_cached_key(|p| rank(p, &q));
-    pkgs.truncate(MAX_RESULTS);
 }
 
 /// Lower is better: exact name, then prefix, then substring; distro repo
@@ -923,14 +944,6 @@ mod tests {
     }
 
     #[test]
-    fn results_are_capped() {
-        let mut v: Vec<Package> =
-            (0..MAX_RESULTS + 50).map(|i| pkg(Source::Repo, &format!("p{i}"))).collect();
-        sort_results(&mut v, "p");
-        assert_eq!(v.len(), MAX_RESULTS);
-    }
-
-    #[test]
     fn dedupe_keeps_last() {
         let mut a = pkg(Source::Repo, "x");
         a.version = "1".into();
@@ -1182,6 +1195,82 @@ mod tests {
         println!("note: {:?}", d.note);
         println!("default: {:?}", install_cmds_with(&b, &pkgs, &d, d.optional_default));
         println!("switched: {:?}", install_cmds_with(&b, &pkgs, &d, !d.optional_default));
+    }
+
+    /// Browses every category on Arch and checks the results against pacman,
+    /// read-only: the install command laih builds, run as `pacman -Sp`, and
+    /// the installed flags against `pacman -Qq`. Then runs real searches
+    /// through the apps-only and category filters.
+    /// `cargo test -- --ignored live_browse_pacman --nocapture`
+    #[test]
+    #[ignore]
+    fn live_browse_pacman() {
+        let b = Backends::detect();
+        if b.native != Some(Native::Pacman) {
+            return eprintln!("skipped: not pacman");
+        }
+        let start = std::time::Instant::now();
+        let (cat, errors) = within(None, || load_catalog(&b));
+        assert!(errors.is_empty(), "{errors:?}");
+        println!("catalog read in {:?}, missing: {:?}", start.elapsed(), cat.missing);
+        let all_installed = lines_set(&output("pacman", ["-Qq"]));
+        for (category, _, _) in CATEGORIES {
+            let start = std::time::Instant::now();
+            let (pkgs, errors) = within(None, || browse_source(&b, &cat, Source::Repo, category));
+            assert!(errors.is_empty(), "{category}: {errors:?}");
+            if pkgs.is_empty() {
+                println!("{category:<12}    0 apps");
+                continue;
+            }
+            let cmd = install_cmds(&b, &pkgs).unwrap().remove(0);
+            let ids = &cmd[cmd.iter().position(|a| a == "--needed").unwrap() + 1..];
+            let args =
+                ["-Sp", "--print-format", "%r/%n"].iter().map(|s| s.to_string()).chain(ids.iter().cloned());
+            let (out, errors) = within(None, || output("pacman", args));
+            let resolved = lines_set(&out);
+            let missing: Vec<&String> = ids.iter().filter(|id| !resolved.contains(*id)).collect();
+            assert!(errors.is_empty() && missing.is_empty(), "{category}: {errors:?} {missing:?}");
+            let flagged: Vec<&str> = pkgs.iter().filter(|p| p.installed).map(|p| p.name.as_str()).collect();
+            let wrong: Vec<&str> = pkgs
+                .iter()
+                .filter(|p| p.installed != all_installed.contains(&p.name))
+                .map(|p| p.name.as_str())
+                .collect();
+            assert!(wrong.is_empty(), "{category}: wrong installed flag {wrong:?}");
+            println!(
+                "{category:<12} {:>4} of {:>4} catalog apps in {:?}, `pacman -Sp` resolves all {} ids ({}…); installed: {flagged:?}",
+                pkgs.len(),
+                cat.browse(Source::Repo, category, &HashSet::new()).len(),
+                start.elapsed(),
+                ids.len(),
+                ids.iter().take(3).cloned().collect::<Vec<_>>().join(" ")
+            );
+        }
+        if b.flatpak {
+            let (apps, errors) = within(None, || browse_source(&b, &cat, Source::Flatpak, "Games"));
+            let sample: Vec<String> =
+                apps.iter().take(3).map(|p| format!("{}/{} {}", p.repo, p.name, p.display)).collect();
+            println!("flatpak Games: {} apps {sample:?} {errors:?}", apps.len());
+        }
+        for q in ["editor", "game", "python"] {
+            let (found, errors) = within(None, || search_source(&b, Source::Repo, q));
+            assert!(errors.is_empty(), "{errors:?}");
+            let apps: Vec<&Package> = found.iter().filter(|p| cat.is_app(p)).collect();
+            let dropped: Vec<&str> =
+                found.iter().filter(|p| !cat.is_app(p)).take(8).map(|p| p.name.as_str()).collect();
+            let per_category: Vec<String> = CATEGORIES
+                .iter()
+                .map(|c| (c.0, found.iter().filter(|p| cat.categories(p).contains(&c.0)).count()))
+                .filter(|(_, n)| *n > 0)
+                .map(|(c, n)| format!("{c} {n}"))
+                .collect();
+            println!(
+                "search {q:?}: {} results, apps only {} (drops e.g. {dropped:?}), with categories: {}",
+                found.len(),
+                apps.len(),
+                per_category.join(", ")
+            );
+        }
     }
 
     /// Really installs, updates and removes an npm package, running the
