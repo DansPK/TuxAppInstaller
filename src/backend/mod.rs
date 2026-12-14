@@ -646,6 +646,11 @@ pub fn install_cmds(b: &Backends, pkgs: &[Package]) -> Result<Cmds, String> {
     if pkgs.iter().any(|p| p.source == Source::Aur) && b.aur_helper.is_none() {
         return Err("No AUR helper (yay/paru) found".into());
     }
+    if pkgs.iter().any(|p| p.source == Source::Npm) {
+        if let Some(e) = npm::install_error() {
+            return Err(e);
+        }
+    }
     if pkgs.iter().any(|p| p.source == Source::Choco) {
         if let Some(e) = choco::admin_error(b) {
             return Err(e);
@@ -992,7 +997,17 @@ mod tests {
         };
         let b = Backends::detect();
         assert!(b.npm, "npm not found");
-        println!("before: {:?}", npm_names(&b));
+        let before = npm_names(&b);
+        println!("before: {before:?}");
+        let cowsay = Package::new(Source::Npm, "npm", "cowsay", "", "", false);
+        if let Some(e) = npm::install_error() {
+            // Distro prefix without root: refused, and the distro's own
+            // modules (npm itself…) are not offered for removal.
+            println!("install refused: {e}");
+            assert_eq!(install_cmds(&b, std::slice::from_ref(&cowsay)), Err(e));
+            assert!(!before.iter().any(|p| p.starts_with("npm ")), "{before:?}");
+            return;
+        }
 
         // An old version, so there is an update to find.
         let mut old = Package::new(Source::Npm, "npm", "cowsay@1.5.0", "", "", false);

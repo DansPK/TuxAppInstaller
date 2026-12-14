@@ -22,13 +22,13 @@ fn run(args: &[&str]) -> String {
     output("npm", args.iter().copied())
 }
 
-pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
+pub fn search(b: &Backends, q: &str) -> Vec<Package> {
     let out = run(&["search", "--json", "--searchlimit=50", q]);
     // Skip the local `npm ls` when the registry returned nothing.
     if out.trim().is_empty() || out.trim() == "[]" {
         return Vec::new();
     }
-    parse_search(&out, &installed_set())
+    parse_search(&out, &installed_set(b))
 }
 
 fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {
@@ -47,8 +47,8 @@ fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {
 }
 
 /// Packages the user installed with this tool.
-pub fn installed(_b: &Backends) -> Vec<Package> {
-    ls_packages(installed_map())
+pub fn installed(b: &Backends) -> Vec<Package> {
+    ls_packages(installed_map(b))
 }
 
 fn ls_packages(map: HashMap<String, String>) -> Vec<Package> {
@@ -60,12 +60,75 @@ fn ls_packages(map: HashMap<String, String>) -> Vec<Package> {
     pkgs
 }
 
-fn installed_map() -> HashMap<String, String> {
-    parse_ls(&run(&["ls", "-g", "--depth=0", "--json"]))
+/// Global packages npm manages, without those the distro's package manager
+/// owns (see [`system_owned`]).
+fn installed_map(b: &Backends) -> HashMap<String, String> {
+    let mut map = parse_ls(&run(&["ls", "-g", "--depth=0", "--json"]));
+    let owned = system_owned(b, map.keys());
+    map.retain(|name, _| !owned.contains(name));
+    map
 }
 
-fn installed_set() -> HashSet<String> {
-    installed_map().into_keys().collect()
+fn installed_set(b: &Backends) -> HashSet<String> {
+    installed_map(b).into_keys().collect()
+}
+
+// ---- distro-managed prefix ----------------------------------------------------
+//
+// Distro npm (Arch, Debian, Fedora…) has its global prefix in /usr, and the
+// distro packages npm itself and some modules into /usr/lib/node_modules.
+// Removing or updating those with npm would break files the system package
+// manager owns, and `sudo npm install -g` writes untracked files into its
+// tree. So laih hides the distro's modules and won't install there with sudo.
+
+/// The distro's own prefix: only /usr. /usr/local and user prefixes are fine.
+fn distro_prefix(prefix: &str) -> bool {
+    cfg!(unix) && prefix.trim().trim_end_matches('/') == "/usr"
+}
+
+/// Names of global packages that belong to the system package manager.
+fn system_owned<'a>(b: &Backends, names: impl Iterator<Item = &'a String>) -> HashSet<String> {
+    let Some(native) = b.native else { return HashSet::new() };
+    if !distro_prefix(&global_prefix()) {
+        return HashSet::new();
+    }
+    let root = run(&["root", "-g"]).trim().to_string();
+    if root.is_empty() {
+        return HashSet::new();
+    }
+    names
+        .filter(|name| {
+            let file = format!("{root}/{name}/package.json");
+            let (cmd, args): (&str, Vec<&str>) = match native {
+                Native::Pacman => ("pacman", vec!["-Qqo", &file]),
+                Native::Apt => ("dpkg", vec!["-S", &file]),
+                Native::Dnf | Native::Yum | Native::Zypper => ("rpm", vec!["-qf", &file]),
+                Native::Apk => ("apk", vec!["info", "--who-owns", &file]),
+                Native::Xbps => ("xbps-query", vec!["-o", &file]),
+            };
+            owned_output(&output(cmd, args))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Does an owner query's stdout name an owner? Unowned files print nothing
+/// on stdout, except rpm, which says "... is not owned by any package".
+fn owned_output(out: &str) -> bool {
+    let out = out.trim();
+    !out.is_empty() && !out.contains("not owned by any package")
+}
+
+/// Why npm can't install globally here, if it can't: the prefix is the
+/// distro's /usr and installing would need sudo.
+pub(crate) fn install_error() -> Option<String> {
+    let prefix = global_prefix();
+    (distro_prefix(&prefix) && !prefix_writable(&prefix)).then(|| {
+        "npm installs global packages into /usr, which your system package manager manages. \
+         Give npm a folder of your own: run `npm config set prefix ~/.local` (and make sure \
+         ~/.local/bin is on your PATH), then install again."
+            .to_string()
+    })
 }
 
 /// `npm ls -g --depth=0 --json` lists top-level packages under
@@ -87,9 +150,9 @@ fn parse_ls(out: &str) -> HashMap<String, String> {
 }
 
 /// (key, value) pairs; an empty key continues the previous value.
-pub fn details(_b: &Backends, p: &Package) -> Vec<(String, String)> {
+pub fn details(b: &Backends, p: &Package) -> Vec<(String, String)> {
     let out = run(&["view", &p.name, "--json"]);
-    let installed = p.installed.then(installed_map).and_then(|m| m.get(&p.name).cloned());
+    let installed = p.installed.then(|| installed_map(b)).and_then(|m| m.get(&p.name).cloned());
     let mut rows = parse_view(&out, installed.as_deref());
     if !rows.is_empty() {
         rows.insert(0, ("Checksums".into(), CHECKSUM_NOTE.into()));
@@ -193,8 +256,12 @@ pub fn remove(b: &Backends, pkgs: &[Package]) -> Cmds {
 }
 
 /// Installed packages with a newer version (use `Package::update`).
-pub fn updates(_b: &Backends) -> Vec<Package> {
-    parse_outdated(&run(&["outdated", "-g", "--json"]))
+pub fn updates(b: &Backends) -> Vec<Package> {
+    let mut ups = parse_outdated(&run(&["outdated", "-g", "--json"]));
+    let names: Vec<String> = ups.iter().map(|p| p.name.clone()).collect();
+    let owned = system_owned(b, names.iter());
+    ups.retain(|p| !owned.contains(&p.name));
+    ups
 }
 
 /// `npm outdated -g --json` exits 1 when anything is outdated, with valid
@@ -595,5 +662,22 @@ mod tests {
         assert!(errors.is_empty(), "{errors:?}");
         let (_, errors) = within(None, || updates(&b));
         assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    #[test]
+    fn distro_prefix_is_only_usr() {
+        assert_eq!(distro_prefix("/usr"), cfg!(unix));
+        assert_eq!(distro_prefix("/usr/\n"), cfg!(unix));
+        assert!(!distro_prefix("/usr/local"));
+        assert!(!distro_prefix("/home/me/.local"));
+    }
+
+    #[test]
+    fn owner_query_output() {
+        assert!(owned_output("npm\n")); // pacman -Qqo
+        assert!(owned_output("nodejs: /usr/lib/node_modules/npm/package.json\n")); // dpkg -S
+        assert!(!owned_output(""));
+        assert!(!owned_output("file /usr/lib/node_modules/x/package.json is not owned by any package\n"));
+        // rpm
     }
 }

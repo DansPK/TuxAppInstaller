@@ -28,6 +28,10 @@ const NOT_ERRORS: &[&str] = &[
     "nothing found",
     "all snaps up to date",
     "there are no updates",
+    // Owner queries for a file no package owns (pacman, dpkg, apk).
+    "no package owns",
+    "no path found matching pattern",
+    "could not find owner package",
 ];
 
 #[cfg(unix)]

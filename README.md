@@ -223,6 +223,11 @@ Notes for some distros:
 - **npm**: updates use `npm install -g name@latest`, because `npm update -g` stays
   inside the saved version range and misses major versions. npm checks the integrity
   hash of every download.
+  Distro npm (Arch, Debian, Fedora…) keeps global packages in `/usr`, where the
+  system package manager also installs npm itself and some modules. laih hides the
+  modules your package manager owns, so they can't be removed through npm, and won't
+  `sudo npm install -g` into `/usr`: run `npm config set prefix ~/.local` (with
+  `~/.local/bin` on your `PATH`) to install global packages as your own user.
 - **PyPI (pipx / pip)**: PyPI has no search API any more, so search finds a project
   only by its exact name (`httpie`, `black`…). pipx installs each app in its own
   environment and never needs root.
