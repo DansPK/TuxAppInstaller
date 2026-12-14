@@ -1270,28 +1270,28 @@ fn run(
 }
 
 const USAGE: &str = "\
-linux-app-install-helper (laih) - search, install, update and remove apps on
+TuxAppInstaller (tuxappins) - search, install, update and remove apps on
 Linux, macOS and Windows
 
-Usage: laih [--ask] [QUERY]
+Usage: tuxappins [--ask] [QUERY]
 
   --ask   let the package manager ask its own yes/no questions
-          (default: answered for you after laih's confirm popup;
-          also toggled with 'a' in that popup, or LAIH_ASK=1)
+          (default: answered for you after the confirm popup;
+          also toggled with 'a' in that popup, or PKG_ASK=1)
 
 Package managers: pacman (+ yay/paru for the AUR), apt, dnf, yum, zypper,
 apk and xbps, plus Flatpak, Snap, Homebrew, Chocolatey (Windows), npm (global
 packages) and pipx/pip. The system one is detected automatically; set
-LAIH_PM=apt (etc.) to force one. On Windows, run laih as administrator or
-install gsudo so Chocolatey can install.
+PKG_MANAGER=apt (etc.) to force one. On Windows, run tuxappins as
+administrator or install gsudo so Chocolatey can install.
 Known vulnerabilities are looked up on api.osv.dev (package names and
-versions are sent) and in the Arch security tracker; LAIH_NO_VULN=1 turns
+versions are sent) and in the Arch security tracker; NO_VULN_CHECK=1 turns
 this off.
 Press ? inside the app for key bindings.";
 
 fn main() -> io::Result<()> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
-    let ask = args.iter().any(|a| a == "--ask") || std::env::var_os("LAIH_ASK").is_some_and(|v| v != "0");
+    let ask = args.iter().any(|a| a == "--ask") || std::env::var_os("PKG_ASK").is_some_and(|v| v != "0");
     args.retain(|a| a != "--ask");
     match args.first().map(String::as_str) {
         Some("-h" | "--help") => {
@@ -1299,7 +1299,7 @@ fn main() -> io::Result<()> {
             return Ok(());
         }
         Some("-V" | "--version") => {
-            println!("linux-app-install-helper {}", env!("CARGO_PKG_VERSION"));
+            println!("tuxappins {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
         }
         _ => {}
@@ -1318,7 +1318,7 @@ fn main() -> io::Result<()> {
 
     use std::io::IsTerminal;
     if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-        eprintln!("laih needs an interactive terminal.");
+        eprintln!("tuxappins needs an interactive terminal.");
         std::process::exit(1);
     }
     let mut terminal = match ratatui::try_init() {

@@ -1,7 +1,7 @@
 //! Known security vulnerabilities, matched against the exact version: the
 //! Arch security tracker for Arch repo packages, OSV.dev (api.osv.dev) for
 //! Debian, Ubuntu, Alpine, Rocky Linux, AlmaLinux, openSUSE, npm and PyPI.
-//! OSV gets package names and versions; `LAIH_NO_VULN=1` turns it all off.
+//! OSV gets package names and versions; `NO_VULN_CHECK=1` turns it all off.
 
 use super::json::Json;
 use super::*;
@@ -14,7 +14,7 @@ const OSV: &str = "https://api.osv.dev/v1";
 const ARCH_TRACKER: &str = "https://security.archlinux.org/issues/all.json";
 /// Debian / Ubuntu notices that bundle CVEs the same feed also lists one by one.
 const NOTICES: [&str; 4] = ["USN-", "DSA-", "DLA-", "DTSA-"];
-const OFF: &str = "off (LAIH_NO_VULN=1)";
+const OFF: &str = "off (NO_VULN_CHECK=1)";
 const NO_ANSWER: &str = "? couldn't check: no answer from api.osv.dev (offline?)";
 /// Vulnerabilities listed one by one in the details pane.
 const MAX_ROWS: usize = 12;
@@ -32,7 +32,7 @@ pub struct Found {
 }
 
 /// `Err` is the text to show instead: "? not checked: …", "? couldn't
-/// check: …" or "off (LAIH_NO_VULN=1)". Never a ✓.
+/// check: …" or "off (NO_VULN_CHECK=1)". Never a ✓.
 pub type Check = Result<Found, String>;
 
 /// Cache key: the package, its version and the version an update brings.
@@ -66,7 +66,7 @@ fn summary(f: &Found) -> String {
 }
 
 fn off() -> bool {
-    std::env::var_os("LAIH_NO_VULN").is_some_and(|v| v != "0")
+    std::env::var_os("NO_VULN_CHECK").is_some_and(|v| v != "0")
 }
 
 enum Db {
@@ -510,7 +510,7 @@ fn query_json(eco: &str, name: &str, version: &str) -> String {
 fn post(path: &str, body: &str) -> Option<Json> {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let n = SEQ.fetch_add(1, AtomicOrdering::SeqCst);
-    let file = std::env::temp_dir().join(format!("laih-osv-{}-{n}.json", std::process::id()));
+    let file = std::env::temp_dir().join(format!("osv-query-{}-{n}.json", std::process::id()));
     post_via(&file, path, body)
 }
 
@@ -889,7 +889,7 @@ mod tests {
 
     #[test]
     fn post_never_writes_through_an_existing_path() {
-        let file = std::env::temp_dir().join(format!("laih-test-post-{}", std::process::id()));
+        let file = std::env::temp_dir().join(format!("osv-test-post-{}", std::process::id()));
         std::fs::write(&file, "keep").unwrap();
         assert!(post_via(&file, "query", "{}").is_none(), "an existing file is refused");
         #[cfg(unix)]

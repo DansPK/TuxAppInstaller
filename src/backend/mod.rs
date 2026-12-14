@@ -164,7 +164,7 @@ impl Native {
         }
     }
 
-    /// Find the system package manager. `LAIH_PM=apt` (etc.) overrides.
+    /// Find the system package manager. `PKG_MANAGER=apt` (etc.) overrides.
     fn detect() -> Option<Native> {
         const ALL: [(Native, &str); 7] = [
             (Native::Pacman, "pacman"),
@@ -175,7 +175,7 @@ impl Native {
             (Native::Apk, "apk"),
             (Native::Xbps, "xbps-install"),
         ];
-        if let Ok(want) = std::env::var("LAIH_PM") {
+        if let Ok(want) = std::env::var("PKG_MANAGER") {
             return ALL.iter().find(|(n, _)| n.name() == want).map(|(n, _)| *n);
         }
         ALL.iter().find(|(_, cmd)| which(cmd)).map(|(n, _)| *n)
@@ -348,7 +348,7 @@ pub fn program(cmd: &str) -> std::ffi::OsString {
     cmd.into()
 }
 
-/// Is laih running as root (Unix) or elevated, i.e. "as administrator"
+/// Is the app running as root (Unix) or elevated, i.e. "as administrator"
 /// (Windows)? Asked once.
 pub(crate) fn elevated() -> bool {
     static ELEVATED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -700,7 +700,7 @@ pub fn install_cmds(b: &Backends, pkgs: &[Package]) -> Result<Cmds, String> {
         && pip::externally_managed()
     {
         return Err("This system's Python is managed by the distro, so pip can't install apps. \
-                    Install pipx (e.g. the python-pipx or pipx package) and laih will use it."
+                    Install pipx (e.g. the python-pipx or pipx package) and TuxAppInstaller will use it."
             .into());
     }
     let mut cmds = Vec::new();
@@ -1125,7 +1125,7 @@ mod tests {
             let p = found.iter().find(|p| p.name.eq_ignore_ascii_case(name)).expect("found by search");
             println!("{source:?} search {query}: {} results, {} {}", found.len(), p.name, p.version);
             // Typing a partial name must not show errors (PyPI 404s, npm no-matches).
-            let (_, errors) = within(None, || search_source(&b, source, "zzqqxx-no-such-package-laih"));
+            let (_, errors) = within(None, || search_source(&b, source, "zzqqxx-no-such-package"));
             assert!(errors.is_empty(), "{source:?} search for a missing name: {errors:?}");
             let (info, errors) = within(None, || details(&b, p));
             assert!(errors.is_empty() && !info.is_empty(), "{source:?} details: {errors:?} {info:?}");
@@ -1166,14 +1166,14 @@ mod tests {
     }
 
     /// Real dependency lookup through the detected package manager for the
-    /// repo packages in LAIH_DEPS ("aur/name" for AUR ones). Read-only: it
+    /// repo packages in LIVE_DEPS ("aur/name" for AUR ones). Read-only: it
     /// builds the install commands but never runs them.
-    /// `LAIH_DEPS="firefox aur/yay" cargo test -- --ignored live_deps --nocapture`
+    /// `LIVE_DEPS="firefox aur/yay" cargo test -- --ignored live_deps --nocapture`
     #[test]
     #[ignore]
     fn live_deps() {
         let b = Backends::detect();
-        let want = std::env::var("LAIH_DEPS").unwrap_or_else(|_| "vlc".into());
+        let want = std::env::var("LIVE_DEPS").unwrap_or_else(|_| "vlc".into());
         let pkgs: Vec<Package> = want
             .split_whitespace()
             .map(|n| match n.strip_prefix("aur/") {
@@ -1198,7 +1198,7 @@ mod tests {
     }
 
     /// Browses every category on Arch and checks the results against pacman,
-    /// read-only: the install command laih builds, run as `pacman -Sp`, and
+    /// read-only: the install command we build, run as `pacman -Sp`, and
     /// the installed flags against `pacman -Qq`. Then runs real searches
     /// through the apps-only and category filters.
     /// `cargo test -- --ignored live_browse_pacman --nocapture`
@@ -1274,14 +1274,14 @@ mod tests {
     }
 
     /// Really installs, updates and removes an npm package, running the
-    /// commands laih builds (with auto-answer on). Only for throwaway
-    /// containers: needs LAIH_LIVE_INSTALL=1.
-    /// `LAIH_LIVE_INSTALL=1 cargo test -- --ignored live_npm_install --nocapture`
+    /// commands we build (with auto-answer on). Only for throwaway
+    /// containers: needs LIVE_INSTALL=1.
+    /// `LIVE_INSTALL=1 cargo test -- --ignored live_npm_install --nocapture`
     #[test]
     #[ignore]
     fn live_npm_install() {
-        if std::env::var("LAIH_LIVE_INSTALL").as_deref() != Ok("1") {
-            eprintln!("skipped: set LAIH_LIVE_INSTALL=1 (it installs packages)");
+        if std::env::var("LIVE_INSTALL").as_deref() != Ok("1") {
+            eprintln!("skipped: set LIVE_INSTALL=1 (it installs packages)");
             return;
         }
         let run = |cmds: Cmds| {

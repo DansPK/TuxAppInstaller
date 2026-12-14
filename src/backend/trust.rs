@@ -7,7 +7,7 @@ use std::path::Path;
 
 // ---- auto-yes -----------------------------------------------------------------
 
-/// Add each tool's "assume yes" flag so it doesn't stop to ask again; laih's
+/// Add each tool's "assume yes" flag so it doesn't stop to ask again; our
 /// own confirm popup has already asked. Prompts for a password still appear.
 pub fn auto_yes(cmds: &[Vec<String>]) -> Cmds {
     cmds.iter().map(|c| auto_yes_one(c)).collect()

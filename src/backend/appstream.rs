@@ -648,7 +648,7 @@ Categories:
 
     #[test]
     fn loads_files_from_disk() {
-        let root = std::env::temp_dir().join(format!("laih-appstream-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("appstream-test-{}", std::process::id()));
         let flat = root
             .join("home/.local/share/flatpak/appstream/flathub")
             .join(std::env::consts::ARCH)
@@ -678,14 +678,14 @@ Categories:
         );
     }
 
-    /// Reads this system's catalogs (or a copy under LAIH_CATALOG_ROOT, with
+    /// Reads this system's catalogs (or a copy under LIVE_CATALOG_ROOT, with
     /// Flatpak's under its home/) and prints what each category lists.
     /// `cargo test -- --ignored live_catalog --nocapture`
     #[test]
     #[ignore]
     fn live_catalog() {
         let start = std::time::Instant::now();
-        let (cat, errors) = match std::env::var_os("LAIH_CATALOG_ROOT").map(PathBuf::from) {
+        let (cat, errors) = match std::env::var_os("LIVE_CATALOG_ROOT").map(PathBuf::from) {
             Some(root) => {
                 within(None, || load_from(&root, Some(&root.join("home")), &test_backends(Native::Pacman)))
             }

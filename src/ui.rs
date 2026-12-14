@@ -63,7 +63,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
 }
 
 fn draw_header(f: &mut Frame, area: Rect, app: &App) {
-    let mut spans = vec![Span::styled(" laih ", Style::new().fg(ACCENT).bold()), Span::raw(" ")];
+    let mut spans = vec![Span::styled(" tuxappins ", Style::new().fg(ACCENT).bold()), Span::raw(" ")];
     let updates = match app.update_count {
         Some(n) if n > 0 => format!("Updates ({n})"),
         _ => "Updates".to_string(),
