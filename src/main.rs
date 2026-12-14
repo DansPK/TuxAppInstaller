@@ -101,6 +101,10 @@ pub struct Confirm {
     pub note: Option<String>,
     /// Answer the package manager's own yes/no prompts automatically.
     pub auto: bool,
+    /// Install only: what comes along, `None` while it is being checked.
+    pub deps: Option<Result<backend::Deps, String>>,
+    /// Install the optional dependencies too (`o`).
+    pub optional: bool,
 }
 
 impl Confirm {
@@ -148,6 +152,11 @@ enum Msg {
     },
     /// Result of the quiet update check done at startup.
     UpdateCount(usize),
+    /// Dependencies for the install popup opened as number `seq`.
+    Deps {
+        seq: u64,
+        deps: Result<backend::Deps, String>,
+    },
 }
 
 enum Action {
@@ -197,6 +206,8 @@ pub struct App {
     pub auto_yes: bool,
     /// Ways the system accepts unsigned / unchecked packages (empty = fine).
     pub trust_warnings: Vec<String>,
+    /// Counts confirm popups; moving it cancels the open popup's dependency check.
+    deps_seq: Arc<AtomicU64>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -236,6 +247,7 @@ impl App {
             saved: Default::default(),
             auto_yes,
             trust_warnings,
+            deps_seq: Arc::new(AtomicU64::new(0)),
             tx,
             rx,
         };
@@ -421,6 +433,14 @@ impl App {
                         info = errors.into_iter().map(|e| ("!".to_string(), e)).collect();
                     }
                     self.details.insert(key, info);
+                }
+                Msg::Deps { seq, deps } => {
+                    // Ignored when its popup was closed or replaced.
+                    let live = seq == self.deps_seq.load(Ordering::SeqCst);
+                    if let Some(c) = self.confirm.as_mut().filter(|_| live) {
+                        c.optional = deps.as_ref().is_ok_and(|d| d.optional_default);
+                        c.deps = Some(deps);
+                    }
                 }
             }
         }
@@ -614,7 +634,16 @@ impl App {
             ActionKind::Update | ActionKind::Verify => unreachable!(),
         };
         let skipped = total - pkgs.len();
-        self.ask(Confirm { kind, pkgs, skipped, cmds, note: None, auto: self.auto_yes });
+        self.ask(Confirm {
+            kind,
+            pkgs,
+            skipped,
+            cmds,
+            note: None,
+            auto: self.auto_yes,
+            deps: None,
+            optional: false,
+        });
     }
 
     /// Update the marked apps from the Updates tab, or the selected one.
@@ -632,7 +661,16 @@ impl App {
         }
         let skipped = if self.marked.is_empty() { 0 } else { self.marked.len() - pkgs.len() };
         let (cmds, note) = backend::update_cmds(&self.backends, &pkgs);
-        self.ask(Confirm { kind: ActionKind::Update, pkgs, skipped, cmds, note, auto: self.auto_yes });
+        self.ask(Confirm {
+            kind: ActionKind::Update,
+            pkgs,
+            skipped,
+            cmds,
+            note,
+            auto: self.auto_yes,
+            deps: None,
+            optional: false,
+        });
     }
 
     /// Full system update: system packages plus all Flatpak apps / snaps.
@@ -646,14 +684,29 @@ impl App {
             cmds,
             note: None,
             auto: self.auto_yes,
+            deps: None,
+            optional: false,
         });
     }
 
     /// Show the confirm popup, fetching the details of AUR packages so their
-    /// checksum check shows up in it.
+    /// checksum check shows up in it, and for an install what comes along.
     fn ask(&mut self, c: Confirm) {
         for p in c.pkgs.iter().filter(|p| p.source == Source::Aur && c.kind != ActionKind::Remove) {
             self.request_details(p.clone());
+        }
+        let seq = self.deps_seq.fetch_add(1, Ordering::SeqCst) + 1;
+        if c.kind == ActionKind::Install {
+            let (b, tx, pkgs, job) =
+                (self.backends.clone(), self.tx.clone(), c.pkgs.clone(), Job::new(&self.deps_seq));
+            thread::spawn(move || {
+                let (deps, errors) = backend::within(Some(job), || backend::deps(&b, &pkgs));
+                let deps = match errors.into_iter().next() {
+                    Some(e) => Err(e),
+                    None => Ok(deps),
+                };
+                let _ = tx.send(Msg::Deps { seq, deps });
+            });
         }
         self.confirm = Some(c);
     }
@@ -678,6 +731,8 @@ impl App {
                 cmds,
                 note: None,
                 auto: false,
+                deps: None,
+                optional: false,
             }),
             Err(e) => {
                 self.set_status(e, false);
@@ -735,14 +790,27 @@ impl App {
             return Action::None;
         }
         if let Some(mut c) = self.confirm.take() {
-            if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
-                return Action::Run(c);
-            }
             if k.code == KeyCode::Char('a') {
                 self.auto_yes = !self.auto_yes;
                 c.auto = self.auto_yes;
                 self.confirm = Some(c);
                 return Action::None;
+            }
+            // Only while the popup offers optional dependencies.
+            if let (KeyCode::Char('o'), Some(Ok(d))) = (k.code, &c.deps) {
+                if !d.optional.is_empty() {
+                    c.optional = !c.optional;
+                    if let Ok(cmds) = backend::install_cmds_with(&self.backends, &c.pkgs, d, c.optional) {
+                        c.cmds = cmds;
+                    }
+                    self.confirm = Some(c);
+                    return Action::None;
+                }
+            }
+            // The popup closes: stop its dependency check.
+            self.deps_seq.fetch_add(1, Ordering::SeqCst);
+            if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+                return Action::Run(c);
             }
             self.set_status("Cancelled", false);
             return Action::None;

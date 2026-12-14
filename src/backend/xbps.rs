@@ -66,6 +66,28 @@ pub fn install(b: &Backends, pkgs: &[Package]) -> Cmds {
     vec![b.sudo(&["xbps-install"], names(pkgs))]
 }
 
+/// What `xbps-install` brings along, from its dry run.
+pub fn deps(pkgs: &[Package]) -> Deps {
+    let targets = names(pkgs);
+    let out = output("xbps-install", std::iter::once("-n".to_string()).chain(targets.iter().cloned()));
+    let new = parse_installs(&out).into_iter().filter(|p| !targets.contains(&p.name)).collect();
+    Deps { new, ..Deps::default() }
+}
+
+/// Dry run lines with the "install" action: "pkgver install arch repo ...".
+fn parse_installs(out: &str) -> Vec<Package> {
+    out.lines()
+        .filter_map(|l| {
+            let f: Vec<&str> = l.split_whitespace().collect();
+            if f.len() < 2 || f[1] != "install" {
+                return None;
+            }
+            let (name, ver) = split_pkgver(f[0]);
+            Some(Package::new(Source::Repo, "xbps", name, ver, "", false))
+        })
+        .collect()
+}
+
 pub fn remove(b: &Backends, pkgs: &[Package]) -> Cmds {
     vec![b.sudo(&["xbps-remove", "-R"], names(pkgs))]
 }
@@ -100,6 +122,18 @@ pub fn full_update(b: &Backends) -> Cmds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dry_run_installs() {
+        // Static xbps `xbps-install -n vim` as a normal user (shortened; the update line is
+        // a real install line with the other action).
+        let out = "glibc-2.41_1 install x86_64 https://repo-default.voidlinux.org/current 33363382 9170635\n\
+                   vim-common-9.2.1031_1 install x86_64 https://repo-default.voidlinux.org/current 40597242 9426459\n\
+                   ncurses-libs-6.6_1 update x86_64 https://repo-default.voidlinux.org/current 1042424 336641\n";
+        let p = parse_installs(out);
+        assert_eq!(p.len(), 2, "updates of installed packages are left out");
+        assert_eq!((p[1].name.as_str(), p[1].version.as_str()), ("vim-common", "9.2.1031_1"));
+    }
 
     #[test]
     fn search_output() {

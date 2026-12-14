@@ -133,7 +133,8 @@ fn cancelled() -> bool {
     SHUTDOWN.load(Ordering::SeqCst) || CTX.with(|c| c.borrow().job.as_ref().is_some_and(Job::cancelled))
 }
 
-fn report(msg: String) {
+/// Report a failure to the surrounding [`within`] call.
+pub(crate) fn report(msg: String) {
     CTX.with(|c| {
         let errors = &mut c.borrow_mut().errors;
         if !errors.contains(&msg) {

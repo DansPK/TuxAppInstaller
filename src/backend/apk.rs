@@ -98,6 +98,24 @@ pub fn install(b: &Backends, pkgs: &[Package]) -> Cmds {
     vec![b.sudo(&["apk", "add"], names(pkgs))]
 }
 
+/// What `apk add` brings along, from its simulation.
+pub fn deps(pkgs: &[Package]) -> Deps {
+    let targets = names(pkgs);
+    let out = output("apk", ["add", "-s"].map(String::from).into_iter().chain(targets.iter().cloned()));
+    let new = parse_simulation(&out).into_iter().filter(|p| !targets.contains(&p.name)).collect();
+    Deps { new, ..Deps::default() }
+}
+
+/// `apk add -s`: "(  1/133) Installing libxau (1.0.12-r0)".
+fn parse_simulation(out: &str) -> Vec<Package> {
+    out.lines()
+        .filter_map(|l| {
+            let (name, ver) = l.split_once(") Installing ")?.1.split_once(" (")?;
+            Some(Package::new(Source::Repo, "apk", name.trim(), ver.trim_end_matches(')'), "", false))
+        })
+        .collect()
+}
+
 pub fn remove(b: &Backends, pkgs: &[Package]) -> Cmds {
     vec![b.sudo(&["apk", "del"], names(pkgs))]
 }
@@ -131,6 +149,19 @@ pub fn full_update(b: &Backends) -> Cmds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn simulation_output() {
+        // apk-tools 3.0.11 (Alpine 3.25) `apk add -s firefox` as a normal user (shortened).
+        let out = "(  1/133) Installing libSvtAv1Enc (4.3.1-r0)\n(  2/133) Installing aom-libs (3.15.3-r0)\n\
+                   (133/133) Installing firefox (161.0.1-r0)\nOK: 666.5 MiB in 149 packages\n";
+        let p = parse_simulation(out);
+        assert_eq!(p.len(), 3);
+        assert_eq!((p[1].name.as_str(), p[1].version.as_str()), ("aom-libs", "3.15.3-r0"));
+        // apk-tools 2 doesn't pad the counter.
+        let p = parse_simulation("(1/6) Installing vim-common (9.2.1352-r1)\n");
+        assert_eq!((p[0].name.as_str(), p[0].version.as_str()), ("vim-common", "9.2.1352-r1"));
+    }
 
     #[test]
     fn pkgver_split() {
