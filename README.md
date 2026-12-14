@@ -271,7 +271,8 @@ cargo fmt
 CI runs all of these on every push, and also checks that the code still builds with the
 minimum supported Rust version (1.77.2, the first with safe argument quoting for
 Windows `.cmd` programs like npm). CI also builds and tests on Windows. Pushing a tag like `v0.2.0` builds static
-binaries and attaches them to a GitHub release.
+binaries and attaches them to a GitHub release. CI also audits the Rust dependencies with
+`cargo audit` when `Cargo.lock` or `Cargo.toml` changes, and weekly.
 
 The code is organized as:
 
