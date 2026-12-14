@@ -3,7 +3,7 @@
 use super::*;
 
 /// "py3-foo-1.2.3-r0" -> ("py3-foo", "1.2.3-r0")
-fn split_pkgver(s: &str) -> (String, String) {
+pub(crate) fn split_pkgver(s: &str) -> (String, String) {
     let mut it = s.rsplitn(3, '-');
     match (it.next(), it.next(), it.next()) {
         (Some(rel), Some(ver), Some(name)) => (name.to_string(), format!("{ver}-{rel}")),

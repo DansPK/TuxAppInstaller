@@ -47,6 +47,13 @@ Run it with `laih` (or the full name `linux-app-install-helper`).
   `SigLevel = Never`, `[trusted=yes]` or `gpgcheck=0`). For AUR packages it downloads the
   PKGBUILD and shows whether its source files are pinned by checksums. Press `v` to
   check installed files against the checksums recorded by the package manager.
+- **Known vulnerabilities**: the details pane lists the known security vulnerabilities
+  of the exact version, with the version that fixes each one. A red `!` in the Installed
+  and Updates lists marks apps that a newer version (or the update) fixes, and the
+  confirm popup names them, and the dependencies an install adds, before you install or
+  update. Uses
+  [OSV.dev](https://osv.dev) and the [Arch security tracker](https://security.archlinux.org);
+  see [Vulnerability checks](#vulnerability-checks) for what is sent where.
 - **Robust**: slow or stuck commands time out, searches for an old query are cancelled
   as you type, failures are shown instead of silently returning nothing, and nothing
   keeps running after you quit.
@@ -162,7 +169,8 @@ laih --ask      # let the package manager ask its own yes/no questions
 laih --help
 ```
 
-Start typing to search. `✓` marks installed apps and `●` marks apps you've selected.
+Start typing to search. `✓` marks installed apps and `●` marks apps you've selected. A red
+`!` marks apps with a known vulnerability that a newer version fixes.
 
 ### Keys
 
@@ -248,6 +256,43 @@ Notes for some distros:
 - If `sudo` isn't installed but `doas` is, `doas` is used. When run as root, no prefix
   is added. On Windows, `gsudo` is used when laih isn't already elevated.
 
+### Vulnerability checks
+
+laih looks up known vulnerabilities for the version you have (or would install).
+It does this for the app you select (details pane), for the Installed and Updates
+lists once they have loaded (one batched request), and for the apps in the install /
+update popup. Search results are not checked as you type. Results are kept for the session.
+
+What goes where:
+
+- **api.osv.dev** gets the **names and versions** of the packages being checked (npm,
+  PyPI, and repo packages on the distros below), over HTTPS. On Debian, Ubuntu and
+  Alpine that is the source package name (`glibc` for `libc6`). Nothing else is sent.
+- **Arch**: laih downloads the public list
+  `https://security.archlinux.org/issues/all.json` once per run and matches it locally.
+  Nothing about your packages is sent.
+- `LAIH_NO_VULN=1 laih` turns all of this off; the details pane then says
+  `off (LAIH_NO_VULN=1)`.
+
+| Source | Database | Checked |
+| --- | --- | --- |
+| Arch repo packages (pacman) | Arch security tracker | ✓ |
+| Debian, Ubuntu (apt) | OSV (`Debian:12`, `Ubuntu:24.04:LTS`…) | ✓, by source package |
+| Alpine (apk) | OSV (`Alpine:v3.20`…) | ✓, by origin package |
+| Rocky Linux, AlmaLinux (dnf) | OSV (`Rocky Linux:9`, `AlmaLinux:9`) | ✓ |
+| openSUSE Leap and Tumbleweed (zypper) | OSV (`openSUSE:Leap 15.6`, `openSUSE:Tumbleweed`) | ✓ |
+| npm | OSV (`npm`) | ✓ |
+| PyPI (pipx / pip) | OSV (`PyPI`) | ✓ |
+| Fedora, RHEL, CentOS, SLE, Void, other distros | none in OSV that laih can map | `? not checked` |
+| AUR, Flatpak, Snap, Homebrew, Chocolatey | none | `? not checked` |
+
+The details pane shows `✓ no known vulnerabilities`, `⚠ N known vulnerabilities,
+M fixed in <version>`, or (muted) `N known vulnerabilities, no fix released yet`,
+followed by each one. Debian's and Ubuntu's feeds list many CVEs that no release
+fixes yet: on a test Ubuntu 26.04 system, 9 of 21 manually installed packages had one,
+but only 3 had one that a newer version fixes. So only the fixable ones get the red `!`
+and appear first. A lookup that fails says `? couldn't check: …`, never `✓`.
+
 ## Known limitations
 
 - **npm with your distro's npm** (Arch, Debian, Fedora…): its global folder is `/usr`,
@@ -272,6 +317,12 @@ Notes for some distros:
   dependencies that are a group or a virtual name (pacman's `firefox-i18n`,
   `hunspell-dictionary`) aren't offered, so laih never picks a provider for you.
   The apk, xbps and Homebrew lookups haven't been tried on real installs yet.
+- **Vulnerability checks don't cover everything**: no database is used for the AUR,
+  Flatpak, Snap, Homebrew, Chocolatey or Fedora / RHEL / SLE, and Linux Mint, Pop!_OS and
+  other derivatives aren't mapped to their base release. Rocky Linux and openSUSE
+  advisories name source packages, so their sub-packages (`openssl-libs`) aren't matched.
+  On openSUSE, installed packages and search results have no version, so only the
+  details pane and the Updates tab are checked. Vulnerabilities aren't ranked by severity.
 - **Building from source needs Rust 1.77.2 or newer.**
 
 ### Next steps
@@ -302,6 +353,7 @@ The code is organized as:
   `choco.rs`, `npm.rs`, `pip.rs`)
 - `src/backend/json.rs`: a small JSON reader for the tools that print JSON
 - `src/backend/trust.rs`: auto-answering prompts, signature/checksum checks and verify
+- `src/backend/vuln.rs`: known vulnerabilities (OSV.dev, Arch security tracker)
 - `src/backend/run.rs`: runs commands with a timeout and cancellation, and collects errors
 
 Adding a package manager means writing one module with the same small set of

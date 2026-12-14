@@ -17,6 +17,7 @@ mod pip;
 mod run;
 mod snap;
 mod trust;
+pub mod vuln;
 mod xbps;
 mod yum;
 mod zypper;
@@ -606,9 +607,9 @@ pub fn installed(b: &Backends) -> Vec<Package> {
 }
 
 /// Full package information as (key, value) pairs. An empty key marks a
-/// continuation line of the previous value.
+/// continuation line of the previous value. Known vulnerabilities come first.
 pub fn details(b: &Backends, p: &Package) -> Vec<(String, String)> {
-    match p.source {
+    let mut info = match p.source {
         Source::Repo => match b.native {
             Some(n) => native!(n, details(b, p)),
             None => Vec::new(),
@@ -630,7 +631,10 @@ pub fn details(b: &Backends, p: &Package) -> Vec<(String, String)> {
         Source::Npm => npm::details(b, p),
         Source::Pip => pip::details(b, p),
         Source::Choco => choco::details(b, p),
-    }
+    };
+    let vulns = vuln::rows(b, p, &info);
+    info.splice(0..0, vulns);
+    info
 }
 
 fn of_source(pkgs: &[Package], s: Source) -> Vec<Package> {
