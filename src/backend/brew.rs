@@ -260,6 +260,25 @@ pub fn install(b: &Backends, pkgs: &[Package]) -> Cmds {
     per_kind(b, "install", pkgs)
 }
 
+/// Formulae `brew install` adds for the formulae in `pkgs`: their
+/// dependencies (`brew deps`, one per line) that aren't installed.
+pub fn deps(b: &Backends, pkgs: &[Package]) -> Vec<Package> {
+    let formulae: Vec<&str> = pkgs.iter().filter(|p| p.repo == FORMULA).map(|p| p.name.as_str()).collect();
+    if formulae.is_empty() {
+        return Vec::new();
+    }
+    let out = run(b, &[&["deps", "--union", "--formula"], formulae.as_slice()].concat());
+    missing_deps(&out, &installed_versions(b, FORMULA))
+}
+
+fn missing_deps(out: &str, installed: &HashMap<String, String>) -> Vec<Package> {
+    out.lines()
+        .map(str::trim)
+        .filter(|n| !n.is_empty() && !installed.contains_key(*n))
+        .map(|n| Package::new(Source::Brew, FORMULA, n, "", "", false))
+        .collect()
+}
+
 pub fn remove(b: &Backends, pkgs: &[Package]) -> Cmds {
     per_kind(b, "uninstall", pkgs)
 }
@@ -316,6 +335,15 @@ pub fn find() -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deps_not_installed() {
+        // `brew deps --union --formula`: one name per line.
+        let installed = HashMap::from([("openssl@3".to_string(), "3.5.0".to_string())]);
+        let p = missing_deps("ca-certificates\nopenssl@3\nreadline\n", &installed);
+        let names: Vec<&str> = p.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["ca-certificates", "readline"]);
+    }
 
     #[test]
     fn search_output() {

@@ -429,6 +429,59 @@ fn check_color(v: &str) -> Color {
     }
 }
 
+/// What an install brings along: the packages that come with it, the
+/// optional ones with the `o` switch, and notes.
+fn deps_lines(c: &Confirm, max: usize) -> Vec<Line<'static>> {
+    let muted = Style::new().fg(MUTED);
+    let d = match &c.deps {
+        None => return vec![Line::from(Span::styled("checking dependencies…", muted))],
+        Some(Err(e)) => {
+            return vec![Line::from(Span::styled(
+                format!("? couldn't check dependencies: {e}"),
+                Style::new().fg(Color::Yellow),
+            ))]
+        }
+        Some(Ok(d)) => d,
+    };
+    let mut lines = Vec::new();
+    if !d.new.is_empty() {
+        let names: Vec<&str> = d.new.iter().take(max).map(|p| p.name.as_str()).collect();
+        let more = if d.new.len() > max { "…" } else { "" };
+        let s = if d.new.len() == 1 { "" } else { "s" };
+        lines.push(Line::from(format!(
+            "Also installs {} package{s}: {}{more}",
+            d.new.len(),
+            names.join(", ")
+        )));
+    } else if d.optional.is_empty() && d.note.is_none() {
+        lines.push(Line::from(Span::styled("No other packages needed", muted)));
+    }
+    if !d.optional.is_empty() {
+        // Fewer rows than the package list: descriptions take a row each.
+        let rows = max / 2;
+        lines.push(Line::from(Span::styled(
+            format!("Optional ({}), not installed:", d.optional.len()),
+            muted,
+        )));
+        for (name, desc) in d.optional.iter().take(rows) {
+            lines.push(Line::from(vec![Span::raw(format!("  {name}  ")), Span::styled(desc.clone(), muted)]));
+        }
+        if d.optional.len() > rows {
+            lines.push(Line::from(Span::styled(format!("  … and {} more", d.optional.len() - rows), muted)));
+        }
+        let (state, color) = if c.optional { ("on", Color::Green) } else { ("off", MUTED) };
+        lines.push(Line::from(vec![
+            Span::styled("o", Style::new().fg(ACCENT).bold()),
+            Span::raw("  optional dependencies: "),
+            Span::styled(state, Style::new().fg(color).bold()),
+        ]));
+    }
+    lines.extend(
+        d.note.iter().flat_map(|n| n.lines()).map(|n| Line::from(Span::styled(n.to_string(), muted))),
+    );
+    lines
+}
+
 fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
     const MAX_ROWS: usize = 12;
     let (verb, color) = match c.kind {
@@ -474,6 +527,10 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
             format!("  ({} marked app(s) skipped: {why})", c.skipped),
             Style::new().fg(MUTED),
         )));
+    }
+    if c.kind == ActionKind::Install {
+        lines.push(Line::default());
+        lines.extend(deps_lines(c, MAX_ROWS));
     }
     if let Some(note) = &c.note {
         lines.push(Line::default());
@@ -545,6 +602,7 @@ fn draw_help(f: &mut Frame) {
         ("Confirm popup", ""),
         ("  y / n", "go ahead / cancel"),
         ("  a", "auto-answer the package manager's prompts"),
+        ("  o", "install optional dependencies too"),
     ];
     let area = centered(f.area(), 56, rows.len() as u16 + 4);
     f.render_widget(Clear, area);

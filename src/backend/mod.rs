@@ -23,7 +23,7 @@ mod zypper;
 
 use std::collections::HashSet;
 
-pub(crate) use run::output;
+pub(crate) use run::{output, report};
 pub use run::{shutdown, within, Job};
 pub use trust::{auto_yes, verify_cmds, warnings as trust_warnings};
 
@@ -122,6 +122,19 @@ impl Package {
     pub fn key(&self) -> String {
         format!("{}:{}/{}", self.source.label(), self.repo, self.name)
     }
+}
+
+/// What an install brings along, shown in the install popup.
+#[derive(Clone, Debug, Default)]
+pub struct Deps {
+    /// Packages installed along with the targets that aren't installed yet.
+    /// Name and version filled in when the tool prints them.
+    pub new: Vec<Package>,
+    /// Optional dependencies that aren't installed: (name, description).
+    pub optional: Vec<(String, String)>,
+    /// The manager installs `optional` unless told not to (apt Recommends).
+    pub optional_default: bool,
+    pub note: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -683,6 +696,91 @@ pub fn install_cmds(b: &Backends, pkgs: &[Package]) -> Result<Cmds, String> {
     Ok(cmds)
 }
 
+/// What installing `pkgs` brings along, worked out without root. Failed
+/// lookups are reported to the surrounding `within`.
+pub fn deps(b: &Backends, pkgs: &[Package]) -> Deps {
+    let (native_pkgs, flat, snaps) = split(pkgs);
+    let mut d = match b.native {
+        _ if native_pkgs.is_empty() => Deps::default(),
+        Some(Native::Pacman) => pacman::deps(&native_pkgs),
+        Some(Native::Apt) => apt::deps(&native_pkgs),
+        Some(Native::Apk) => apk::deps(&native_pkgs),
+        Some(Native::Xbps) => xbps::deps(&native_pkgs),
+        // shortcut: dnf/yum/zypper refuse dry runs without root or differ between versions; list them once tested.
+        Some(n) => Deps {
+            note: Some(format!("{} lists the dependencies when it runs", n.name())),
+            ..Deps::default()
+        },
+        None => Deps::default(),
+    };
+    let formulae = of_source(pkgs, Source::Brew);
+    if !formulae.is_empty() {
+        d.new.extend(brew::deps(b, &formulae));
+    }
+    let pip = if b.pip == Some(pip::Tool::Pipx) {
+        "pipx keeps dependencies inside the app's own environment"
+    } else {
+        "pip installs the app's Python dependencies with it"
+    };
+    let notes: Vec<String> = d
+        .note
+        .take()
+        .into_iter()
+        .chain(
+            [
+                (!flat.is_empty(), "Flatpak installs the runtimes the app needs too"),
+                (!snaps.is_empty(), "snaps bundle their dependencies"),
+                (pkgs.iter().any(|p| p.source == Source::Npm), "npm keeps dependencies inside the package"),
+                (pkgs.iter().any(|p| p.source == Source::Pip), pip),
+                (
+                    pkgs.iter().any(|p| p.source == Source::Choco),
+                    "Chocolatey installs dependency packages as needed",
+                ),
+            ]
+            .into_iter()
+            .filter(|(has, _)| *has)
+            .map(|(_, n)| n.to_string()),
+        )
+        .collect();
+    d.note = (!notes.is_empty()).then(|| notes.join("\n"));
+    d
+}
+
+/// `install_cmds`, but with the optional dependencies in `deps` installed
+/// too (`optional`) or left out. The same commands when `optional` is the
+/// package manager's default.
+pub fn install_cmds_with(
+    b: &Backends,
+    pkgs: &[Package],
+    deps: &Deps,
+    optional: bool,
+) -> Result<Cmds, String> {
+    let mut cmds = install_cmds(b, pkgs)?;
+    if optional == deps.optional_default || deps.optional.is_empty() {
+        return Ok(cmds);
+    }
+    // Optional dependencies only come from the native manager, whose install command comes first.
+    match (b.native, optional) {
+        (Some(Native::Pacman), true) => {
+            let names = deps.optional.iter().map(|(n, _)| n.clone());
+            let cmd = match &b.aur_helper {
+                Some(h) if pkgs.iter().any(|p| p.source == Source::Aur) => {
+                    argv(&[h, "-S", "--asdeps", "--needed"], names)
+                }
+                _ => b.sudo(&["pacman", "-S", "--asdeps", "--needed"], names),
+            };
+            cmds.insert(1.min(cmds.len()), cmd);
+        }
+        (Some(Native::Apt), false) => {
+            if let Some(i) = cmds.first().and_then(|c| c.iter().position(|a| a == "install")) {
+                cmds[0].insert(i + 1, "--no-install-recommends".into());
+            }
+        }
+        _ => {}
+    }
+    Ok(cmds)
+}
+
 /// Commands that remove all `pkgs`.
 pub fn remove_cmds(b: &Backends, pkgs: &[Package]) -> Cmds {
     let (native_pkgs, flat, snaps) = split(pkgs);
@@ -881,6 +979,70 @@ mod tests {
     }
 
     #[test]
+    fn optional_deps_change_install_commands() {
+        let opt = |optional_default| Deps {
+            optional: vec![("libnotify".into(), "Notification integration".into())],
+            optional_default,
+            ..Deps::default()
+        };
+        // pacman: off by default; on adds a second command, through yay when a target is AUR.
+        let b = test_backends(Native::Pacman);
+        let mut repo = pkg(Source::Repo, "firefox");
+        repo.repo = "extra".into();
+        let default = install_cmds(&b, std::slice::from_ref(&repo)).unwrap();
+        assert_eq!(install_cmds_with(&b, std::slice::from_ref(&repo), &opt(false), false).unwrap(), default);
+        let on = install_cmds_with(&b, std::slice::from_ref(&repo), &opt(false), true).unwrap();
+        assert_eq!(
+            on,
+            vec![
+                argv(&["sudo", "pacman", "-S", "--needed", "extra/firefox"], []),
+                argv(&["sudo", "pacman", "-S", "--asdeps", "--needed", "libnotify"], []),
+            ]
+        );
+        assert_eq!(
+            auto_yes(&on)[1],
+            argv(&["sudo", "pacman", "--noconfirm", "-S", "--asdeps", "--needed", "libnotify"], [])
+        );
+        let with_aur = [repo, pkg(Source::Aur, "google-chrome")];
+        assert_eq!(
+            install_cmds_with(&b, &with_aur, &opt(false), true).unwrap()[1],
+            argv(&["yay", "-S", "--asdeps", "--needed", "libnotify"], [])
+        );
+        // apt: on by default (Recommends); off adds --no-install-recommends.
+        let b = test_backends(Native::Apt);
+        let pkgs = [pkg(Source::Repo, "vlc"), pkg(Source::Flatpak, "org.x.App")];
+        assert_eq!(install_cmds_with(&b, &pkgs, &opt(true), true).unwrap(), install_cmds(&b, &pkgs).unwrap());
+        let off = install_cmds_with(&b, &pkgs, &opt(true), false).unwrap();
+        assert_eq!(off[0], argv(&["sudo", "apt", "install", "--no-install-recommends", "vlc"], []));
+        assert_eq!(
+            off[1],
+            argv(&["flatpak", "install", "r", "org.x.App"], []),
+            "only the apt command changes"
+        );
+        // Nothing optional: nothing changes.
+        assert_eq!(
+            install_cmds_with(&b, &pkgs, &Deps::default(), false).unwrap(),
+            install_cmds(&b, &pkgs).unwrap()
+        );
+    }
+
+    #[test]
+    fn deps_notes_for_bundling_sources() {
+        // No native packages: nothing runs, only notes.
+        let d = deps(
+            &test_backends(Native::Apt),
+            &[pkg(Source::Flatpak, "org.x.App"), pkg(Source::Npm, "cowsay")],
+        );
+        assert!(d.new.is_empty() && d.optional.is_empty());
+        assert_eq!(
+            d.note.as_deref(),
+            Some(
+                "Flatpak installs the runtimes the app needs too\nnpm keeps dependencies inside the package"
+            )
+        );
+    }
+
+    #[test]
     fn aur_without_helper_is_an_error() {
         let mut b = test_backends(Native::Pacman);
         b.aur_helper = None;
@@ -967,6 +1129,38 @@ mod tests {
             println!("{s:?} installed: {mine:?}");
         }
         println!("full update: {:?}", full_update_cmds(&b));
+    }
+
+    /// Real dependency lookup through the detected package manager for the
+    /// repo packages in LAIH_DEPS ("aur/name" for AUR ones). Read-only: it
+    /// builds the install commands but never runs them.
+    /// `LAIH_DEPS="firefox aur/yay" cargo test -- --ignored live_deps --nocapture`
+    #[test]
+    #[ignore]
+    fn live_deps() {
+        let b = Backends::detect();
+        let want = std::env::var("LAIH_DEPS").unwrap_or_else(|_| "vlc".into());
+        let pkgs: Vec<Package> = want
+            .split_whitespace()
+            .map(|n| match n.strip_prefix("aur/") {
+                Some(n) => Package::new(Source::Aur, "aur", n, "", "", false),
+                None => {
+                    let (found, errors) = within(None, || search_source(&b, Source::Repo, n));
+                    assert!(errors.is_empty(), "search {n}: {errors:?}");
+                    found.into_iter().find(|p| p.name == n).unwrap_or_else(|| panic!("{n} not found"))
+                }
+            })
+            .collect();
+        let start = std::time::Instant::now();
+        let (d, errors) = within(None, || deps(&b, &pkgs));
+        println!("{want}: looked up in {:?}", start.elapsed());
+        assert!(errors.is_empty(), "deps: {errors:?}");
+        let new: Vec<String> = d.new.iter().map(|p| format!("{} {}", p.name, p.version)).collect();
+        println!("new ({}): {new:?}", new.len());
+        println!("optional ({}, on by default: {}): {:?}", d.optional.len(), d.optional_default, d.optional);
+        println!("note: {:?}", d.note);
+        println!("default: {:?}", install_cmds_with(&b, &pkgs, &d, d.optional_default));
+        println!("switched: {:?}", install_cmds_with(&b, &pkgs, &d, !d.optional_default));
     }
 
     /// Really installs, updates and removes an npm package, running the

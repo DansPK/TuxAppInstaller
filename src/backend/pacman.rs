@@ -117,6 +117,130 @@ pub fn install(b: &Backends, pkgs: &[Package]) -> Cmds {
     }
 }
 
+/// What installing `pkgs` brings along. Repo packages: everything
+/// `pacman -Sp` would install, plus their optional dependencies. AUR
+/// packages: their direct dependencies from the AUR (the helper resolves
+/// the rest while building).
+pub fn deps(pkgs: &[Package]) -> Deps {
+    let repo: Vec<String> =
+        pkgs.iter().filter(|p| p.source == Source::Repo).map(|p| format!("{}/{}", p.repo, p.name)).collect();
+    let aur: Vec<&str> = pkgs.iter().filter(|p| p.source == Source::Aur).map(|p| p.name.as_str()).collect();
+    let mut d = Deps::default();
+    let mut optional = Vec::new();
+    if !repo.is_empty() {
+        let print = ["-Sp", "--noconfirm", "--print-format", "%r %n %v"].map(String::from);
+        d.new = parse_print(&output("pacman", print.into_iter().chain(repo.iter().cloned())));
+        optional = parse_optdeps(&output("pacman", std::iter::once("-Si".to_string()).chain(repo)));
+    }
+    if !aur.is_empty() {
+        let info = aur_info(&aur);
+        match parse_aur_deps(&info) {
+            Some((depends, opt)) => {
+                if !depends.is_empty() {
+                    let missing =
+                        output("pacman", std::iter::once("-T").chain(depends.iter().map(String::as_str)));
+                    // Keep the entries pacman -Sp printed with their versions.
+                    let mut seen: HashSet<String> = d.new.iter().map(|p| p.name.clone()).collect();
+                    let extra: Vec<Package> = missing
+                        .lines()
+                        .map(dep_name)
+                        .filter(|n| seen.insert(n.to_string()))
+                        .map(|n| Package::new(Source::Repo, "", n, "", "", false))
+                        .collect();
+                    d.new.extend(extra);
+                }
+                optional.extend(opt.iter().map(|o| split_optdep(o)));
+            }
+            None if !info.is_empty() => report("aur.archlinux.org: unexpected answer".into()),
+            None => {}
+        }
+        d.note = Some("AUR: only direct dependencies and build tools are listed".into());
+    }
+    let targets: HashSet<&str> = pkgs.iter().map(|p| p.name.as_str()).collect();
+    d.new.retain(|p| !targets.contains(p.name.as_str()));
+    if !optional.is_empty() {
+        // Only real repo packages: for a group ("firefox-i18n") or a virtual name
+        // ("hunspell-dictionary") pacman --noconfirm would install all, or pick one.
+        let missing = lines_set(&output(
+            "pacman",
+            std::iter::once("-T").chain(optional.iter().map(|(n, _)| n.as_str())),
+        ));
+        let known = lines_set(&output("pacman", ["-Slq"]));
+        let mut seen: HashSet<String> =
+            d.new.iter().map(|p| p.name.clone()).chain(targets.iter().map(|t| t.to_string())).collect();
+        optional.retain(|(n, _)| missing.contains(n) && known.contains(n) && seen.insert(n.clone()));
+    }
+    d.optional = optional;
+    d
+}
+
+/// `pacman -Sp --print-format '%r %n %v'`: "extra alsa-lib 1.2.16.1-1".
+fn parse_print(out: &str) -> Vec<Package> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.split_whitespace();
+            let (repo, name, version) = (f.next()?, f.next()?, f.next()?);
+            Some(Package::new(Source::Repo, repo, name, version, "", false))
+        })
+        .collect()
+}
+
+/// The "Optional Deps" of `pacman -Si` blocks as (dependency, description).
+fn parse_optdeps(out: &str) -> Vec<(String, String)> {
+    let mut inside = false;
+    let mut v = Vec::new();
+    for (k, val) in parse_kv(out, &[]) {
+        if !k.is_empty() {
+            inside = k == "Optional Deps";
+        }
+        if inside && val != "None" {
+            v.push(split_optdep(&val));
+        }
+    }
+    v
+}
+
+/// "networkmanager: Location detection" -> ("networkmanager", "Location detection").
+fn split_optdep(s: &str) -> (String, String) {
+    let (name, desc) = s.split_once(": ").unwrap_or((s, ""));
+    (name.trim().to_string(), desc.trim().to_string())
+}
+
+/// "pacman>6.1" -> "pacman".
+fn dep_name(dep: &str) -> &str {
+    dep.split(['<', '>', '=']).next().unwrap_or(dep).trim()
+}
+
+/// AUR RPC info for `names`, as JSON.
+fn aur_info(names: &[&str]) -> String {
+    let args: Vec<String> = names.iter().map(|n| format!("arg[]={}", n.replace('+', "%2B"))).collect();
+    let url = format!("https://aur.archlinux.org/rpc/v5/info?{}", args.join("&"));
+    output("curl", ["-fsSL", "--max-time", "20", &url])
+}
+
+/// Runtime and build dependencies, and optional ones, from an AUR RPC info answer.
+fn parse_aur_deps(json: &str) -> Option<(Vec<String>, Vec<String>)> {
+    let results = json::Json::parse(json)?;
+    let results = results.get("results")?.array()?;
+    let list = |r: &json::Json, key: &str| -> Vec<String> {
+        r.get(key)
+            .and_then(|a| a.array())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|s| s.text())
+            .map(String::from)
+            .collect()
+    };
+    let mut depends = Vec::new();
+    let mut optional = Vec::new();
+    for r in results {
+        depends.extend(list(r, "Depends"));
+        depends.extend(list(r, "MakeDepends"));
+        optional.extend(list(r, "OptDepends"));
+    }
+    Some((depends, optional))
+}
+
 pub fn remove(b: &Backends, pkgs: &[Package]) -> Cmds {
     vec![b.sudo(&["pacman", "-Rns"], names(pkgs))]
 }
@@ -230,6 +354,51 @@ mod tests {
         let aur = Package::update(Source::Aur, "aur", "yay-bin", "1", "2");
         assert_eq!(update(&b, &[repo, aur.clone()]), vec![vec!["yay".to_string(), "-Syu".to_string()]]);
         assert_eq!(update(&b, &[aur]), vec![argv(&["yay", "-S", "aur/yay-bin"], [])]);
+    }
+
+    #[test]
+    fn print_output() {
+        // pacman 7.1 `-Sp --noconfirm --print-format '%r %n %v' extra/firefox`, as a normal user.
+        let out = "extra alsa-topology-conf 1.2.5.1-4\nextra alsa-ucm-conf 1.2.16.1-1\n\
+                   extra gnu-free-fonts 20120503-9\nextra firefox 162.0-1\n";
+        let p = parse_print(out);
+        assert_eq!(p.len(), 4);
+        assert_eq!(
+            (p[2].repo.as_str(), p[2].name.as_str(), p[2].version.as_str()),
+            ("extra", "gnu-free-fonts", "20120503-9")
+        );
+        assert!(!p[0].installed);
+    }
+
+    #[test]
+    fn optional_deps_from_si() {
+        // pacman 7.1 `-Si extra/firefox extra/neovim` (shortened).
+        let out = "Repository      : extra\nName            : firefox\n\
+                   Depends On      : alsa-lib  at-spi2-core  bash  ttf-font\n\
+                   Optional Deps   : firefox-i18n: Localizations\n\
+                   \x20                 hunspell-dictionary: Spell checking\n\
+                   \x20                 networkmanager: Location detection via available WiFi networks\n\
+                   Conflicts With  : None\n\nRepository      : extra\nName            : neovim\n\
+                   Optional Deps   : python-pynvim: for Python plugin support (see :help python)\n\
+                   Conflicts With  : None\n\nName            : bash\nOptional Deps   : None\n";
+        let o = parse_optdeps(out);
+        assert_eq!(o.len(), 4);
+        assert_eq!(o[0], ("firefox-i18n".into(), "Localizations".into()));
+        assert_eq!(o[2], ("networkmanager".into(), "Location detection via available WiFi networks".into()));
+        assert_eq!(o[3], ("python-pynvim".into(), "for Python plugin support (see :help python)".into()));
+        assert_eq!(dep_name("java-environment>=17"), "java-environment");
+        assert_eq!(dep_name("pacman>6.1"), "pacman");
+    }
+
+    #[test]
+    fn aur_rpc_deps() {
+        // aur.archlinux.org/rpc/v5/info?arg[]=yay&arg[]=google-chrome (shortened).
+        let json = r#"{"resultcount":2,"results":[{"Depends":["pacman>6.1","git"],"MakeDepends":["go>=1.26"],"Name":"yay","OptDepends":["sudo","doas"]},{"Depends":["alsa-lib","gtk3"],"Name":"google-chrome","OptDepends":["pipewire","kdialog: for file dialogs in KDE"]}],"type":"multiinfo","version":5}"#;
+        let (depends, optional) = parse_aur_deps(json).unwrap();
+        assert_eq!(depends, ["pacman>6.1", "git", "go>=1.26", "alsa-lib", "gtk3"]);
+        assert_eq!(optional.len(), 4);
+        assert_eq!(optional[3], "kdialog: for file dialogs in KDE");
+        assert!(parse_aur_deps("<html>busy</html>").is_none());
     }
 
     #[test]

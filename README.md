@@ -35,6 +35,10 @@ Run it with `laih` (or the full name `linux-app-install-helper`).
 - **Installed tab**: browse and filter what you have installed.
 - **Safe by design**: every action asks first and shows the exact command, then runs it
   in your terminal so you see the output and type your own password.
+- **See what comes along**: the install popup lists the packages an install adds and
+  the optional dependencies that aren't installed yet, with their descriptions. Press
+  `o` to install the optional ones too, or to leave them out where the package manager
+  installs them by default (apt Recommends); the command shown changes to match.
 - **No repeated yes/no questions**: after you confirm in laih, the package manager's
   own prompts are answered for you (`--noconfirm`, `-y`…), and laih returns by itself
   when the command succeeds. Press `a` in the confirm popup to switch this off.
@@ -177,6 +181,7 @@ Start typing to search. `✓` marks installed apps and `●` marks apps you've s
 | `c` | clear all marks |
 | `v` | verify the files of marked (or the selected) installed apps |
 | `a` | (confirm popup) turn auto-answering of prompts on or off |
+| `o` | (install popup) install the optional dependencies too, or not |
 | `tab` / `shift-tab` | switch between Search, Installed and Updates |
 | `f`, `1`–`9`, `ctrl-f` | filter by source (all / repo / aur / flatpak / snap / brew / choco / npm / pip) |
 | `/` | back to the search box |
@@ -212,6 +217,15 @@ Notes for some distros:
   is not checked (`SKIP`, `⚠`) or has no checksums at all (`✗`). Note that
   auto-answering also skips the AUR helper's PKGBUILD review; use `laih --ask` if you
   review PKGBUILDs before building.
+- **Dependencies** are worked out without root, in the background while the install
+  popup is open: `pacman -Sp` (everything pacman would install) and the optional
+  dependencies from `pacman -Si` that `pacman -T` reports missing; for AUR packages
+  their direct dependencies from the AUR's web API; `apt-get install -s` with and
+  without `--no-install-recommends` (the difference is the Recommends apt installs
+  by default); `apk add -s`, `xbps-install -n` and `brew deps`. Optional dependencies
+  on adds `pacman -S --asdeps --needed …` (through yay/paru when an AUR package is
+  involved); off adds `--no-install-recommends` to apt. npm, pipx, Flatpak, Snap and
+  Chocolatey handle dependencies themselves, and the popup says so.
 - **Verify** (`v`) runs `pacman -Qkk`, `dpkg --verify`, `rpm -V`, `xbps-pkgdb` or
   `apk audit` and lists every file that no longer matches its package.
 - **Homebrew**: found on your `PATH` or in `/home/linuxbrew/.linuxbrew`. Brew checks the
@@ -253,6 +267,11 @@ Notes for some distros:
 - **Chocolatey installs aren't tested automatically**: CI reads real choco output on
   Windows (search, info, installed, outdated, settings), but doesn't install anything.
   Please report anything that looks wrong.
+- **Dependency list**: not shown yet for dnf, yum and zypper (they list it themselves
+  when they run). AUR packages show their direct dependencies only. Optional
+  dependencies that are a group or a virtual name (pacman's `firefox-i18n`,
+  `hunspell-dictionary`) aren't offered, so laih never picks a provider for you.
+  The apk, xbps and Homebrew lookups haven't been tried on real installs yet.
 - **Building from source needs Rust 1.77.2 or newer.**
 
 ### Next steps

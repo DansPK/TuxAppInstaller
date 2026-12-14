@@ -1,6 +1,7 @@
 //! Debian, Ubuntu, Mint, Pop!_OS...: apt / dpkg.
 
 use super::*;
+use std::collections::HashMap;
 
 /// Names of installed packages (dpkg status "ii").
 fn installed_set() -> HashSet<String> {
@@ -63,6 +64,74 @@ pub fn details(_b: &Backends, p: &Package) -> Vec<(String, String)> {
 
 pub fn install(b: &Backends, pkgs: &[Package]) -> Cmds {
     vec![b.sudo(&["apt", "install"], names(pkgs))]
+}
+
+/// What `apt install` brings along, from two simulations: without and with
+/// Recommends. The difference is the optional part, which apt installs
+/// unless told not to.
+pub fn deps(pkgs: &[Package]) -> Deps {
+    let targets = names(pkgs);
+    let simulate = |extra: &[&str]| -> Vec<Package> {
+        let args =
+            ["install", "-s"].iter().chain(extra).map(|s| s.to_string()).chain(targets.iter().cloned());
+        let out = output("apt-get", args);
+        // No "N newly installed" summary: apt couldn't resolve the install.
+        if !out.is_empty() && !out.contains("newly installed") {
+            report("apt-get couldn't resolve the dependencies".into());
+        }
+        parse_simulation(&out).into_iter().filter(|p| !targets.contains(&p.name)).collect()
+    };
+    let new = simulate(&["--no-install-recommends"]);
+    let extra: Vec<String> =
+        simulate(&[]).into_iter().map(|p| p.name).filter(|n| !new.iter().any(|p| &p.name == n)).collect();
+    let summaries = if extra.is_empty() {
+        HashMap::new()
+    } else {
+        parse_summaries(&output(
+            "apt-cache",
+            ["show", "--no-all-versions"].map(String::from).into_iter().chain(extra.clone()),
+        ))
+    };
+    let optional = extra
+        .into_iter()
+        .map(|n| {
+            let desc = summaries.get(&n).cloned().unwrap_or_default();
+            (n, desc)
+        })
+        .collect();
+    Deps { new, optional, optional_default: true, note: None }
+}
+
+/// `apt-get install -s`: "Inst name (version repo [arch])" lines. Upgrades
+/// ("Inst name [old] (new …)") are left out: those are installed already.
+fn parse_simulation(out: &str) -> Vec<Package> {
+    out.lines()
+        .filter_map(|l| {
+            let mut f = l.strip_prefix("Inst ")?.split_whitespace();
+            let name = f.next()?;
+            let version = f.next()?.strip_prefix('(')?;
+            Some(Package::new(Source::Repo, "apt", name, version, "", false))
+        })
+        .collect()
+}
+
+/// Name -> one-line summary, from `apt-cache show`.
+fn parse_summaries(out: &str) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    let mut name = None;
+    for l in out.lines() {
+        if let Some(n) = l.strip_prefix("Package: ") {
+            name = Some(n.trim().to_string());
+        } else if let Some((k, v)) = l.split_once(": ") {
+            // "Description" or "Description-en", not "Description-md5".
+            if k.starts_with("Description") && k != "Description-md5" {
+                if let Some(n) = name.take() {
+                    map.insert(n, v.trim().to_string());
+                }
+            }
+        }
+    }
+    map
 }
 
 pub fn remove(b: &Backends, pkgs: &[Package]) -> Cmds {
@@ -135,6 +204,37 @@ mod tests {
         assert_eq!((p[0].name.as_str(), p[0].repo.as_str()), ("libc6", "stable-security"));
         assert_eq!(p[0].version, "2.41-12+deb13u5");
         assert_eq!(p[0].new_version.as_deref(), Some("2.41-12+deb13u6"));
+    }
+
+    #[test]
+    fn simulation_output() {
+        // apt 3.2.1 (Ubuntu 26.04) `apt-get install -s neovim` as a normal user (shortened).
+        // The upgrade line has the documented "Inst name [old] (new …)" form.
+        let out =
+            "NOTE: This is only a simulation!\n      apt-get needs root privileges for real execution.\n\
+                   The following NEW packages will be installed:\n  libluajit-5.1-2 neovim\n\
+                   0 upgraded, 13 newly installed, 0 to remove and 27 not upgraded.\n\
+                   Inst libluajit-5.1-common (2.1.0+openresty20251030-1 Ubuntu:26.04/resolute [all])\n\
+                   Inst libtree-sitter0.25 (0.25.9-7 Ubuntu:26.04/resolute [amd64])\n\
+                   Inst libc6 [2.43-2ubuntu1] (2.43-2ubuntu2 Ubuntu:26.04/resolute-updates [amd64])\n\
+                   Conf libtree-sitter0.25 (0.25.9-7 Ubuntu:26.04/resolute [amd64])\n";
+        let p = parse_simulation(out);
+        assert_eq!(p.len(), 2, "upgrades and Conf lines are left out");
+        assert_eq!((p[1].name.as_str(), p[1].version.as_str()), ("libtree-sitter0.25", "0.25.9-7"));
+    }
+
+    #[test]
+    fn summaries_from_show() {
+        // apt-cache show --no-all-versions (shortened).
+        let out = "Package: vlc-plugin-notify\nSource: vlc\nVersion: 3.0.23-1\n\
+                   Description-en: LibNotify plugin for VLC\n VLC is the VideoLAN project's media player.\n\
+                   Description-md5: 41baa12a2792d2ee801f697598ebd183\n\n\
+                   Package: libnotify-bin\nVersion: 0.8.8-1\n\
+                   Description-en: sends desktop notifications to a notification daemon (Utilities)\n";
+        let m = parse_summaries(out);
+        assert_eq!(m.len(), 2);
+        assert_eq!(m["vlc-plugin-notify"], "LibNotify plugin for VLC");
+        assert_eq!(m["libnotify-bin"], "sends desktop notifications to a notification daemon (Utilities)");
     }
 
     #[test]
