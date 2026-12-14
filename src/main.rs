@@ -450,7 +450,10 @@ impl App {
                     let live = seq == self.deps_seq.load(Ordering::SeqCst);
                     if let Some(c) = self.confirm.as_mut().filter(|_| live) {
                         c.optional = deps.as_ref().is_ok_and(|d| d.optional_default);
+                        // What the install adds gets checked for known vulnerabilities too.
+                        let new = deps.as_ref().map(|d| d.new.clone()).unwrap_or_default();
                         c.deps = Some(deps);
+                        self.check_vulns(&new);
                     }
                 }
                 Msg::Vulns(found) => self.vulns.extend(found),

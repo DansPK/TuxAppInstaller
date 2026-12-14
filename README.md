@@ -50,7 +50,8 @@ Run it with `laih` (or the full name `linux-app-install-helper`).
 - **Known vulnerabilities**: the details pane lists the known security vulnerabilities
   of the exact version, with the version that fixes each one. A red `!` in the Installed
   and Updates lists marks apps that a newer version (or the update) fixes, and the
-  confirm popup names them before you install or update. Uses
+  confirm popup names them, and the dependencies an install adds, before you install or
+  update. Uses
   [OSV.dev](https://osv.dev) and the [Arch security tracker](https://security.archlinux.org);
   see [Vulnerability checks](#vulnerability-checks) for what is sent where.
 - **Robust**: slow or stuck commands time out, searches for an old query are cancelled

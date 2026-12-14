@@ -8,6 +8,7 @@ use ratatui::widgets::{
     Wrap,
 };
 use ratatui::Frame;
+use std::collections::HashMap;
 
 // Plain ANSI colors so the app follows the terminal's own theme.
 const ACCENT: Color = Color::Blue;
@@ -438,18 +439,21 @@ fn security_lines(c: &Confirm, app: &App) -> Vec<Line<'static>> {
     lines
 }
 
-/// Known vulnerabilities of `pkgs`: one line per package that a newer
-/// version fixes, one line for the rest, then why some weren't checked.
-/// Takes any packages (e.g. the dependencies an install pulls in), checked
-/// beforehand with `App::check_vulns`.
-fn vuln_lines(pkgs: &[Package], app: &App) -> Vec<Line<'static>> {
+/// Known vulnerabilities of `pkgs` (the apps and the dependencies they pull
+/// in), checked beforehand with `App::check_vulns`: one line per package
+/// that a newer version fixes, one line for the rest, then why some weren't
+/// checked.
+fn vuln_lines<'a>(
+    pkgs: impl IntoIterator<Item = &'a Package>,
+    vulns: &HashMap<String, vuln::Check>,
+) -> Vec<Line<'static>> {
     const MAX: usize = 6;
     let mut fixable: Vec<String> = Vec::new();
     let mut unfixed: Vec<String> = Vec::new();
     let mut notes: Vec<&str> = Vec::new();
     let mut clean = 0;
     for p in pkgs {
-        match app.vulns.get(&vuln::key(p)) {
+        match vulns.get(&vuln::key(p)) {
             Some(Ok(f)) if f.count == 0 => clean += 1,
             Some(Ok(f)) => {
                 let what = format!("{} {}", p.display, p.version);
@@ -480,15 +484,13 @@ fn vuln_lines(pkgs: &[Package], app: &App) -> Vec<Line<'static>> {
         [] => {}
         [one] => lines.push(line(format!("· {one}"), MUTED)),
         many => lines.push(line(
-            format!(
-                "· {} apps have known vulnerabilities this doesn't fix (see the details pane)",
-                many.len()
-            ),
+            format!("· {} packages have known vulnerabilities this doesn't fix", many.len()),
             MUTED,
         )),
     }
     if fixable.is_empty() && unfixed.is_empty() && clean > 0 {
-        let what = if clean == 1 { "1 checked app".to_string() } else { format!("{clean} checked apps") };
+        let what =
+            if clean == 1 { "1 checked package".to_string() } else { format!("{clean} checked packages") };
         lines.push(line(format!("✓ no known vulnerabilities in the {what}"), Color::Green));
     }
     for n in notes {
@@ -619,7 +621,8 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
         lines.extend(security_lines(c, app));
     }
     if matches!(c.kind, ActionKind::Install | ActionKind::Update) {
-        lines.extend(vuln_lines(&c.pkgs, app));
+        let deps = c.deps.iter().flatten().flat_map(|d| &d.new);
+        lines.extend(vuln_lines(c.pkgs.iter().chain(deps), &app.vulns));
     }
     lines.push(Line::default());
     for cmd in c.commands() {
@@ -705,4 +708,52 @@ fn draw_help(f: &mut Frame) {
         Line::from(Span::styled(" press any key ", Style::new().fg(MUTED))).alignment(Alignment::Center),
     );
     f.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(lines: &[Line]) -> Vec<String> {
+        lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+    }
+
+    #[test]
+    fn popup_vulnerability_lines() {
+        let pkg = |name: &str, ver: &str| Package::new(Source::Repo, "main", name, ver, "", false);
+        let (app, dep, lib, tool) = (
+            pkg("nginx", "1.28.0-1"),
+            pkg("libssl3", "3.5.5-1"),
+            pkg("libpcre2", "10.42-4"),
+            pkg("zlib1g", "1:1.3"),
+        );
+        let found = |count, fixed, fixed_in: Option<&str>| {
+            Ok(vuln::Found { count, fixed, fixed_in: fixed_in.map(String::from) })
+        };
+        let mut vulns = HashMap::new();
+        vulns.insert(vuln::key(&app), found(1, 0, None));
+        vulns.insert(vuln::key(&dep), found(3, 2, Some("3.5.5-2")));
+        vulns.insert(vuln::key(&lib), found(2, 0, None));
+        vulns.insert(vuln::key(&tool), Err("? couldn't check: version unknown".to_string()));
+        // The dependency a newer version fixes gets its own line; the rest fold into one.
+        assert_eq!(
+            text(&vuln_lines([&app, &dep, &lib, &tool], &vulns)),
+            [
+                "⚠ libssl3 3.5.5-1: 3 known vulnerabilities, 2 fixed in 3.5.5-2",
+                "· 2 packages have known vulnerabilities this doesn't fix",
+                "? couldn't check: version unknown",
+            ]
+        );
+        assert_eq!(
+            text(&vuln_lines([&app], &vulns)),
+            ["· nginx 1.28.0-1: 1 known vulnerability, no fix released yet"]
+        );
+        vulns.insert(vuln::key(&app), found(0, 0, None));
+        assert_eq!(
+            text(&vuln_lines([&app], &vulns)),
+            ["✓ no known vulnerabilities in the 1 checked package"]
+        );
+        // Not checked yet (the dependency list just arrived): nothing to say.
+        assert!(vuln_lines([&pkg("curl", "8.0")], &vulns).is_empty());
+    }
 }
