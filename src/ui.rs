@@ -146,7 +146,7 @@ fn draw_search(f: &mut Frame, area: Rect, app: &App) {
 
 fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     let title = match app.view {
-        View::Search if app.found > app.results.len() => {
+        View::Search if app.found > app.visible.len() => {
             format!("Results ({} of {} found)", app.visible.len(), app.found)
         }
         View::Search => format!("Results ({})", app.visible.len()),

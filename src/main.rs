@@ -575,7 +575,7 @@ impl App {
         let f = &self.filter;
         // Browsed apps are all in the category (snaps have no catalog data).
         let category = f.category.filter(|_| self.browsing().is_none());
-        let visible: Vec<usize> = self
+        let mut visible: Vec<usize> = self
             .results
             .iter()
             .enumerate()
@@ -591,6 +591,10 @@ impl App {
             })
             .map(|(i, _)| i)
             .collect();
+        // Cap after filtering, so apps only or a category still finds them all.
+        if self.view == View::Search && self.browsing().is_none() {
+            visible.truncate(backend::MAX_RESULTS);
+        }
         self.visible = visible;
         if self.visible.is_empty() {
             self.list_state.select(None);

@@ -266,7 +266,8 @@ Notes for some distros:
   `appstream-data`), `/var/lib/swcatalog/yaml` (Debian / Ubuntu: `appstream`, refreshed by
   `apt update`), the older `app-info` folders, and each Flatpak remote's `appstream.xml`.
   Browsing a category lists those apps plus the matching Snap Store sections
-  (`snap find --section=games`…). Freedesktop categories map to the ten main ones
+  (`snap find --section=games`…). On Arch it keeps the ones in your enabled repos
+  (`pacman -Sl`), so an app from a disabled `multilib` doesn't show up. Freedesktop categories map to the ten main ones
   (AudioVideo → Multimedia, Network → Internet…). Apps only keeps what the catalogs list
   as apps and, for anything else, hides names like `lib*`, `*-dev`, `*-doc`, `python3-*`,
   `fonts-*` or `*-plugins`; npm and PyPI results are always kept.
