@@ -5,6 +5,7 @@ use backend::{Backends, Job, Package, Source};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::ListState;
 use ratatui::DefaultTerminal;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::process::Command;
@@ -157,6 +158,8 @@ enum Msg {
         seq: u64,
         deps: Result<backend::Deps, String>,
     },
+    /// Known vulnerabilities, by `vuln::key`.
+    Vulns(Vec<(String, backend::vuln::Check)>),
 }
 
 enum Action {
@@ -208,6 +211,8 @@ pub struct App {
     pub trust_warnings: Vec<String>,
     /// Counts confirm popups; moving it cancels the open popup's dependency check.
     deps_seq: Arc<AtomicU64>,
+    /// Known vulnerabilities by `vuln::key` (package and version), for the session.
+    pub vulns: HashMap<String, backend::vuln::Check>,
     tx: Sender<Msg>,
     rx: Receiver<Msg>,
 }
@@ -248,6 +253,7 @@ impl App {
             auto_yes,
             trust_warnings,
             deps_seq: Arc::new(AtomicU64::new(0)),
+            vulns: HashMap::new(),
             tx,
             rx,
         };
@@ -391,6 +397,7 @@ impl App {
                     self.show_errors("Couldn't list installed apps", &errors);
                     self.refilter();
                     self.restore_selection(None, true);
+                    self.check_vulns(&self.results.clone());
                 }
                 Msg::Partial { gen, source, pkgs, errors } if gen == self.gen => {
                     self.searching = self.searching.saturating_sub(1);
@@ -419,6 +426,9 @@ impl App {
                     }
                     self.refilter();
                     self.restore_selection(keep, !self.loading);
+                    if self.view == View::Updates && !self.loading {
+                        self.check_vulns(&self.results.clone());
+                    }
                 }
                 Msg::Results { .. } | Msg::Partial { .. } => {}
                 Msg::UpdateCount(n) => {
@@ -428,9 +438,10 @@ impl App {
                 }
                 Msg::Details { key, mut info, errors } => {
                     self.pending.remove(&key);
-                    if info.is_empty() {
+                    // Nothing but the vulnerability rows: show why the rest failed.
+                    if info.iter().all(|(k, _)| k.is_empty() || k == "Vulnerabilities") {
                         // "!" rows are drawn as errors in the details pane.
-                        info = errors.into_iter().map(|e| ("!".to_string(), e)).collect();
+                        info.extend(errors.into_iter().map(|e| ("!".to_string(), e)));
                     }
                     self.details.insert(key, info);
                 }
@@ -442,6 +453,7 @@ impl App {
                         c.deps = Some(deps);
                     }
                 }
+                Msg::Vulns(found) => self.vulns.extend(found),
             }
         }
 
@@ -467,6 +479,26 @@ impl App {
                 let _ = tx.send(Msg::Details { key, info, errors });
             });
         }
+    }
+
+    /// Look up known vulnerabilities of `pkgs` in one background batch,
+    /// once per package version.
+    pub fn check_vulns(&mut self, pkgs: &[Package]) {
+        let mut todo: Vec<Package> = Vec::new();
+        for p in pkgs {
+            if let Entry::Vacant(e) = self.vulns.entry(backend::vuln::key(p)) {
+                e.insert(Err("? checking for known vulnerabilities…".into()));
+                todo.push(p.clone());
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let (b, tx) = (self.backends.clone(), self.tx.clone());
+        thread::spawn(move || {
+            let (found, _) = backend::within(None, || backend::vuln::check(&b, &todo));
+            let _ = tx.send(Msg::Vulns(todo.iter().map(backend::vuln::key).zip(found).collect()));
+        });
     }
 
     // ---- list / filtering --------------------------------------------------
@@ -707,6 +739,9 @@ impl App {
                 };
                 let _ = tx.send(Msg::Deps { seq, deps });
             });
+        }
+        if matches!(c.kind, ActionKind::Install | ActionKind::Update) {
+            self.check_vulns(&c.pkgs);
         }
         self.confirm = Some(c);
     }
@@ -1115,6 +1150,9 @@ apk and xbps, plus Flatpak, Snap, Homebrew, Chocolatey (Windows), npm (global
 packages) and pipx/pip. The system one is detected automatically; set
 LAIH_PM=apt (etc.) to force one. On Windows, run laih as administrator or
 install gsudo so Chocolatey can install.
+Known vulnerabilities are looked up on api.osv.dev (package names and
+versions are sent) and in the Arch security tracker; LAIH_NO_VULN=1 turns
+this off.
 Press ? inside the app for key bindings.";
 
 fn main() -> io::Result<()> {

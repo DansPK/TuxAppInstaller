@@ -1,4 +1,4 @@
-use crate::backend::Source;
+use crate::backend::{vuln, Package, Source};
 use crate::{ActionKind, App, Confirm, Focus, View};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -174,13 +174,19 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
         .iter()
         .map(|&i| {
             let p = &app.results[i];
+            // Fixed vulnerabilities: a newer version (or this update) fixes them.
+            let fixes = match app.vulns.get(&vuln::key(p)) {
+                Some(Ok(f)) => f.fixed,
+                _ => 0,
+            };
             ListItem::new(Line::from(
                 vec![
                     Span::styled(
                         if app.is_marked(p) { "● " } else { "  " },
                         Style::new().fg(Color::Yellow).bold(),
                     ),
-                    Span::styled(if p.installed { "✓ " } else { "  " }, Style::new().fg(Color::Green)),
+                    Span::styled(if p.installed { "✓" } else { " " }, Style::new().fg(Color::Green)),
+                    Span::styled(if fixes > 0 { "!" } else { " " }, Style::new().fg(Color::Red).bold()),
                     Span::styled(format!("{:<8}", p.tag()), Style::new().fg(source_color(p.source))),
                     Span::styled(p.display.clone(), Style::new().bold()),
                     Span::raw("  "),
@@ -191,6 +197,14 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
                         Span::styled(p.version.clone(), Style::new().fg(MUTED)),
                         Span::styled(" → ", Style::new().fg(MUTED)),
                         Span::styled(new.clone(), Style::new().fg(Color::Green)),
+                        Span::styled(
+                            match fixes {
+                                0 => String::new(),
+                                1 => "  fixes 1 vulnerability".into(),
+                                n => format!("  fixes {n} vulnerabilities"),
+                            },
+                            Style::new().fg(Color::Yellow),
+                        ),
                     ],
                     None => {
                         vec![Span::styled(p.description.clone(), Style::new().add_modifier(Modifier::DIM))]
@@ -264,12 +278,17 @@ fn draw_details(f: &mut Frame, area: Rect, app: &mut App) {
         }
         Some(info) => {
             let w = info.iter().map(|(k, _)| k.len()).max().unwrap_or(0).min(16);
+            // Checks and their continuation rows are colored by their ✓ / ⚠ / ✗ / ?.
+            let mut check = false;
             for (k, v) in info {
                 if k == "!" {
                     lines.push(Line::from(Span::styled(format!("⚠ {v}"), Style::new().fg(Color::Red))));
                     continue;
                 }
-                let value = if k == "Checksums" {
+                if !k.is_empty() {
+                    check = k == "Checksums" || k == "Vulnerabilities";
+                }
+                let value = if check {
                     Span::styled(v.clone(), Style::new().fg(check_color(v)))
                 } else {
                     Span::raw(v.clone())
@@ -419,6 +438,65 @@ fn security_lines(c: &Confirm, app: &App) -> Vec<Line<'static>> {
     lines
 }
 
+/// Known vulnerabilities of `pkgs`: one line per package that a newer
+/// version fixes, one line for the rest, then why some weren't checked.
+/// Takes any packages (e.g. the dependencies an install pulls in), checked
+/// beforehand with `App::check_vulns`.
+fn vuln_lines(pkgs: &[Package], app: &App) -> Vec<Line<'static>> {
+    const MAX: usize = 6;
+    let mut fixable: Vec<String> = Vec::new();
+    let mut unfixed: Vec<String> = Vec::new();
+    let mut notes: Vec<&str> = Vec::new();
+    let mut clean = 0;
+    for p in pkgs {
+        match app.vulns.get(&vuln::key(p)) {
+            Some(Ok(f)) if f.count == 0 => clean += 1,
+            Some(Ok(f)) => {
+                let what = format!("{} {}", p.display, p.version);
+                let line = format!("{}: {}", what.trim(), vuln::describe(f));
+                if f.fixed > 0 {
+                    fixable.push(line)
+                } else {
+                    unfixed.push(line)
+                }
+            }
+            // Turned off on purpose: nothing to say here.
+            Some(Err(e)) if e.starts_with("off") => {}
+            Some(Err(e)) if !notes.contains(&e.as_str()) => notes.push(e),
+            _ => {}
+        }
+    }
+    let line = |text: String, color: Color| Line::from(Span::styled(text, Style::new().fg(color)));
+    let mut lines: Vec<Line> =
+        fixable.iter().take(MAX).map(|f| line(format!("⚠ {f}"), Color::Yellow)).collect();
+    if fixable.len() > MAX {
+        lines.push(line(
+            format!("  … and {} more that a newer version fixes", fixable.len() - MAX),
+            Color::Yellow,
+        ));
+    }
+    // Vulnerabilities nothing here fixes are mostly noise (Debian, Ubuntu): one line.
+    match unfixed.as_slice() {
+        [] => {}
+        [one] => lines.push(line(format!("· {one}"), MUTED)),
+        many => lines.push(line(
+            format!(
+                "· {} apps have known vulnerabilities this doesn't fix (see the details pane)",
+                many.len()
+            ),
+            MUTED,
+        )),
+    }
+    if fixable.is_empty() && unfixed.is_empty() && clean > 0 {
+        let what = if clean == 1 { "1 checked app".to_string() } else { format!("{clean} checked apps") };
+        lines.push(line(format!("✓ no known vulnerabilities in the {what}"), Color::Green));
+    }
+    for n in notes {
+        lines.push(line(n.to_string(), check_color(n)));
+    }
+    lines
+}
+
 /// Green / yellow / red for "✓ …" / "⚠ …" / "✗ …" texts.
 fn check_color(v: &str) -> Color {
     match v.chars().next() {
@@ -540,6 +618,9 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
         lines.push(Line::default());
         lines.extend(security_lines(c, app));
     }
+    if matches!(c.kind, ActionKind::Install | ActionKind::Update) {
+        lines.extend(vuln_lines(&c.pkgs, app));
+    }
     lines.push(Line::default());
     for cmd in c.commands() {
         lines.push(Line::from(Span::styled(format!("$ {}", cmd.join(" ")), Style::new().fg(MUTED))));
@@ -584,6 +665,7 @@ fn draw_help(f: &mut Frame) {
         ("  g / G", "top / bottom"),
         ("  enter", "install, or remove if installed"),
         ("  space", "mark / unmark (for many at once)"),
+        ("  ! (red)", "known vulnerability a newer version fixes"),
         ("  i / r", "install / remove marked (or selected)"),
         ("  c", "clear all marks"),
         ("  u / U", "update marked or selected / update all"),
