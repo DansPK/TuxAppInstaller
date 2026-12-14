@@ -498,4 +498,49 @@ git 2.47.1 [Approved] Downloads cached for licensed users
             argv(&["gsudo", "choco", "install", "-y", "git"], [])
         );
     }
+
+    /// Real Chocolatey (preinstalled on GitHub's Windows runners). Read-only.
+    /// `cargo test -- --ignored live_choco --nocapture`
+    #[test]
+    #[ignore]
+    fn live_choco() {
+        let b = Backends::detect();
+        assert!(b.choco, "choco not found");
+        assert!(b.distro.starts_with("Windows"), "{}", b.distro);
+        println!("choco {} on {}, root prefix {:?}", choco_version(), b.distro, b.root_cmd);
+
+        let (found, errors) = within(None, || search(&b, "git"));
+        let raw = run(&["search", "git", "--limit-output", "--page-size=5"]);
+        assert!(errors.is_empty(), "search: {errors:?}");
+        let git =
+            found.iter().find(|p| p.name == "git").unwrap_or_else(|| panic!("{found:?}\n--- raw:\n{raw}"));
+        assert!(!git.version.is_empty(), "{git:?}");
+        let (_, errors) = within(None, || search(&b, "zzqqxx-no-such-package-laih"));
+        assert!(errors.is_empty(), "search for a missing name: {errors:?}");
+
+        let (rows, errors) = within(None, || details(&b, git));
+        let raw = run(&["info", "git"]);
+        let get = |k: &str| rows.iter().find(|(key, _)| key == k).map(|(_, v)| v.as_str());
+        let show = format!("{rows:#?}\n--- raw:\n{raw}");
+        assert!(errors.is_empty(), "details: {errors:?}\n{show}");
+        assert_eq!(get("Name"), Some("git"), "{show}");
+        assert_eq!(get("Version"), Some(git.version.as_str()), "{show}");
+        assert!(get("Moderation").is_some_and(|m| m.starts_with('✓')), "{show}");
+        assert!(get("Checksums").is_some_and(|c| c.starts_with('✓')), "{show}");
+        assert!(get("Title").is_some() && get("Summary").is_some(), "{show}");
+        println!("{show}");
+
+        for (what, errors) in [
+            ("installed", within(None, || installed(&b)).1),
+            ("updates", within(None, || updates(&b)).1),
+            ("trust warnings", within(None, trust_warnings).1),
+        ] {
+            assert!(errors.is_empty(), "{what}: {errors:?}");
+        }
+        println!(
+            "installed: {:?}",
+            installed(&b).iter().map(|p| format!("{} {}", p.name, p.version)).collect::<Vec<_>>()
+        );
+        println!("install: {:?}", install(&b, std::slice::from_ref(git)));
+    }
 }
