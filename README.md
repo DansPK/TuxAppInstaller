@@ -250,16 +250,14 @@ Notes for some distros:
   confirm popup says so.
 - **Chocolatey needs administrator rights**: start laih in a terminal opened "as
   administrator", or install [gsudo](https://github.com/gerardog/gsudo).
-- **Chocolatey is the least tested source**: the Windows build is tested in CI, but
-  choco's output parsing has only been checked against known output formats, not a
-  real Chocolatey install. Please report anything that looks wrong.
+- **Chocolatey installs aren't tested automatically**: CI reads real choco output on
+  Windows (search, info, installed, outdated, settings), but doesn't install anything.
+  Please report anything that looks wrong.
 - **Building from source needs Rust 1.77.2 or newer.**
 
 ### Next steps
 
-- A read-only live Chocolatey test in the Windows CI job (choco is preinstalled
-  there), like the live Homebrew test on macOS.
-- Testing on real Windows machines.
+- Testing installs and the full app on real Windows machines.
 
 ## Development
 
