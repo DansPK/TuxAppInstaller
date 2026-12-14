@@ -511,13 +511,36 @@ fn post(path: &str, body: &str) -> Option<Json> {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let n = SEQ.fetch_add(1, AtomicOrdering::SeqCst);
     let file = std::env::temp_dir().join(format!("laih-osv-{}-{n}.json", std::process::id()));
-    std::fs::write(&file, body).ok()?;
+    post_via(&file, path, body)
+}
+
+/// [`post`] through `file`. The name is predictable and /tmp is shared:
+/// `create_new` refuses a path that exists (a planted symlink too), so
+/// nothing but a new file of our own is ever written or removed.
+fn post_via(file: &std::path::Path, path: &str, body: &str) -> Option<Json> {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(file).ok()?;
+    let written = f.write_all(body.as_bytes()).is_ok();
+    drop(f);
     let (data, url) = (format!("@{}", file.display()), format!("{OSV}/{path}"));
-    let out = output(
-        "curl",
-        ["-fsS", "--max-time", "20", "-H", "Content-Type: application/json", "--data-binary", &data, &url],
-    );
-    let _ = std::fs::remove_file(&file);
+    let out = if written {
+        output(
+            "curl",
+            [
+                "-fsS",
+                "--max-time",
+                "20",
+                "-H",
+                "Content-Type: application/json",
+                "--data-binary",
+                &data,
+                &url,
+            ],
+        )
+    } else {
+        String::new()
+    };
+    let _ = std::fs::remove_file(file);
     Json::parse(&out)
 }
 
@@ -865,6 +888,23 @@ mod tests {
     }
 
     #[test]
+    fn post_never_writes_through_an_existing_path() {
+        let file = std::env::temp_dir().join(format!("laih-test-post-{}", std::process::id()));
+        std::fs::write(&file, "keep").unwrap();
+        assert!(post_via(&file, "query", "{}").is_none(), "an existing file is refused");
+        #[cfg(unix)]
+        {
+            let link = file.with_extension("link");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(post_via(&link, "query", "{}").is_none(), "a symlink is refused");
+            let _ = std::fs::remove_file(&link);
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "keep");
+        let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
     fn full_records() {
         // Real /v1/query answer for minimist 1.2.5 (npm), trimmed, plus a
         // PYSEC alias of it and an unfixed record.
@@ -975,6 +1015,47 @@ mod tests {
             let f = f.as_ref().unwrap();
             assert!(rows[0].1.contains(&format!("{} known", f.count)), "{f:?} {rows:?}");
         }
+    }
+
+    /// Every installed Arch package against the real tracker, and our
+    /// vercmp against pacman's `vercmp` on each (installed, fixed) pair.
+    /// `cargo test -- --ignored live_arch_tracker --nocapture` (Arch only)
+    #[test]
+    #[ignore]
+    fn live_arch_tracker() {
+        let b = Backends::detect();
+        assert_eq!(b.native, Some(Native::Pacman), "needs Arch");
+        let pkgs: Vec<Package> = output("pacman", ["-Q"])
+            .lines()
+            .filter_map(|l| l.split_once(' '))
+            .map(|(n, v)| Package::new(Source::Repo, "local", n, v, "", true))
+            .collect();
+        let (found, errors) = within(None, || check(&b, &pkgs));
+        assert!(errors.is_empty(), "{errors:?}");
+        let (mut flagged, mut fixable) = (0, 0);
+        for (p, f) in pkgs.iter().zip(&found) {
+            let f = f.as_ref().unwrap();
+            if f.count > 0 {
+                (flagged, fixable) = (flagged + 1, fixable + usize::from(f.fixed > 0));
+                println!("  {} {}: {}", p.name, p.version, describe(f));
+            }
+        }
+        let avgs = arch_tracker().unwrap();
+        let mut pairs = 0;
+        for p in &pkgs {
+            for fixed in avgs.iter().filter(|a| a.packages.contains(&p.name)).filter_map(|a| a.fixed.as_ref())
+            {
+                let theirs: i32 = output("vercmp", [p.version.as_str(), fixed]).trim().parse().unwrap();
+                assert_eq!(vercmp(&p.version, fixed), theirs.cmp(&0), "{} {} vs {fixed}", p.name, p.version);
+                pairs += 1;
+            }
+        }
+        println!(
+            "{} installed, {flagged} with known vulnerabilities, {fixable} fixed in a newer version; \
+             {} tracker groups; vercmp agrees with pacman's on all {pairs} (installed, fixed) pairs",
+            pkgs.len(),
+            avgs.len()
+        );
     }
 
     /// This machine's installed apps and updates, checked as the Installed
