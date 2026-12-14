@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Build linux-app-install-helper and install it to ~/.local/bin (no sudo).
+# Build TuxAppInstaller and install it to ~/.local/bin (no sudo).
 # Works on Linux and macOS.
 #   ./install.sh            install
 #   ./install.sh uninstall  remove
 set -euo pipefail
 
 BIN_DIR="${BIN_DIR:-$HOME/.local/bin}"
-NAME="linux-app-install-helper"
-ALIAS="laih"
+NAME="tuxappins"
+ALIAS="tuxappinstaller"
 # Earlier names of this tool, cleaned up on install / uninstall.
 OLD_NAMES="arch-app-install-helper arch-app-ih aih"
 cd "$(dirname "$0")"
@@ -38,7 +38,7 @@ mkdir -p "$BIN_DIR"
 install -m755 "target/release/$NAME" "$BIN_DIR/$NAME"
 ln -sf "$NAME" "$BIN_DIR/$ALIAS"
 remove_old
-echo "Installed: $BIN_DIR/$NAME  (short command: $ALIAS)"
+echo "Installed: $BIN_DIR/$NAME  (also as $ALIAS)"
 
 case ":$PATH:" in
     *":$BIN_DIR:"*) ;;

@@ -12,9 +12,9 @@ body:
   - type: input
     id: version
     attributes:
-      label: laih version
-      description: Output of `laih --version`
-      placeholder: linux-app-install-helper 0.2.0
+      label: TuxAppInstaller version
+      description: Output of `tuxappins --version`
+      placeholder: tuxappins 0.5.0
     validations:
       required: true
   - type: input
@@ -42,5 +42,5 @@ body:
     id: output
     attributes:
       label: Error message or command output
-      description: Anything shown in red in laih, or printed by the package manager.
+      description: Anything shown in red in TuxAppInstaller, or printed by the package manager.
       render: shell

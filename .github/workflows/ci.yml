@@ -61,7 +61,7 @@ jobs:
       # Real brew commands: formula + cask search, details, checksums, updates.
       - run: cargo test --locked -- --ignored live_brew
       - run: cargo build --release --locked
-      - run: ./target/release/linux-app-install-helper --version
+      - run: ./target/release/tuxappins --version
 
   windows:
     name: Windows (build, clippy, test)
@@ -82,6 +82,6 @@ jobs:
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked
       - run: cargo build --release --locked
-      - run: ./target/release/linux-app-install-helper.exe --version
+      - run: ./target/release/tuxappins.exe --version
       # Chocolatey is preinstalled on GitHub's Windows runners. Read-only.
       - run: cargo test --locked -- --ignored live_choco --nocapture

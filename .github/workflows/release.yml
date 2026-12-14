@@ -48,9 +48,9 @@ jobs:
       # Archives are .tar.gz, and .zip on Windows; each gets a .sha256.
       - uses: taiki-e/upload-rust-binary-action@v1
         with:
-          bin: linux-app-install-helper
+          bin: tuxappins
           target: ${{ matrix.target }}
           include: LICENSE,README.md
-          archive: $bin-$tag-$target
+          archive: tux-app-installer-$tag-$target
           checksum: sha256
           token: ${{ secrets.GITHUB_TOKEN }}

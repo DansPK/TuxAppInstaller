@@ -1,15 +1,15 @@
-# linux-app-install-helper
+# TuxAppInstaller
 
-[![CI](https://github.com/DansPK/linux-app-install-helper/actions/workflows/ci.yml/badge.svg)](https://github.com/DansPK/linux-app-install-helper/actions/workflows/ci.yml)
+[![CI](https://github.com/DansPK/TuxAppInstaller/actions/workflows/ci.yml/badge.svg)](https://github.com/DansPK/TuxAppInstaller/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
 A minimal terminal UI to **search, install, update and remove apps** on Linux,
 macOS and Windows, with one interface for every major package manager.
 
-Run it with `laih` (or the full name `linux-app-install-helper`).
+Run it with `tuxappins` (or the full name `tuxappinstaller`).
 
 ```
- laih   Search  Installed  Updates (2)                      Arch Linux · pacman   all · repo · aur · flatpak
+ tuxappins   Search  Installed  Updates (2)                 Arch Linux · pacman   all · repo · aur · flatpak
 ╭ Search packages ──────────────────────────────────────────────────────────────────────────────────────╮
 │› firefox                                                                                               │
 ╰────────────────────────────────────────────────────────────────────────────────────────────────────────╯
@@ -45,8 +45,8 @@ Run it with `laih` (or the full name `linux-app-install-helper`).
   the optional dependencies that aren't installed yet, with their descriptions. Press
   `o` to install the optional ones too, or to leave them out where the package manager
   installs them by default (apt Recommends); the command shown changes to match.
-- **No repeated yes/no questions**: after you confirm in laih, the package manager's
-  own prompts are answered for you (`--noconfirm`, `-y`…), and laih returns by itself
+- **No repeated yes/no questions**: after you confirm in TuxAppInstaller, the package manager's
+  own prompts are answered for you (`--noconfirm`, `-y`…), and TuxAppInstaller returns by itself
   when the command succeeds. Press `a` in the confirm popup to switch this off.
 - **Tamper checks**: the confirm popup tells you whether your package manager verifies
   signatures and checksums, and warns about settings that turn this off (for example
@@ -85,62 +85,62 @@ The system package manager is detected automatically.
 | `pipx` / `pip`       | any OS with Python: apps from PyPI, each in its own environment with pipx. Falls back to `pip install --user` when pipx is missing (not on distros that protect the system Python, such as Arch and Debian: install pipx there) |
 | `brew`               | **macOS** (formulae and casks, i.e. apps like Firefox or VS Code) and any Linux distro with [Homebrew](https://brew.sh) (formulae). Runs as your user, never with sudo |
 
-To force a specific manager, set `LAIH_PM`, e.g. `LAIH_PM=apt laih`.
+To force a specific manager, set `PKG_MANAGER`, e.g. `PKG_MANAGER=apt tuxappins`.
 
 ## Installation
 
 ### Prebuilt binary (any distro, no Rust needed)
 
 Download the archive for your CPU (`x86_64` or `aarch64`) from the
-[Releases](https://github.com/DansPK/linux-app-install-helper/releases) page. The binary
+[Releases](https://github.com/DansPK/TuxAppInstaller/releases) page. The binary
 is static, so it runs on any distro:
 
 Download the matching `.sha256` file too, and check that the archive wasn't
 corrupted or tampered with before installing:
 
 ```sh
-sha256sum -c linux-app-install-helper-*-x86_64-unknown-linux-musl.sha256   # must say OK
-tar xf linux-app-install-helper-*-x86_64-unknown-linux-musl.tar.gz
-install -Dm755 linux-app-install-helper ~/.local/bin/linux-app-install-helper
-ln -sf linux-app-install-helper ~/.local/bin/laih
+sha256sum -c tux-app-installer-*-x86_64-unknown-linux-musl.sha256   # must say OK
+tar xf tux-app-installer-*-x86_64-unknown-linux-musl.tar.gz
+install -Dm755 tuxappins ~/.local/bin/tuxappins
+ln -sf tuxappins ~/.local/bin/tuxappinstaller
 ```
 
 ### macOS
 
-Install [Homebrew](https://brew.sh) first; laih uses it to install apps. Then download
-the archive for your Mac from [Releases](https://github.com/DansPK/linux-app-install-helper/releases)
+Install [Homebrew](https://brew.sh) first; TuxAppInstaller uses it to install apps. Then download
+the archive for your Mac from [Releases](https://github.com/DansPK/TuxAppInstaller/releases)
 (`aarch64-apple-darwin` for Apple Silicon M1/M2/M3/M4, `x86_64-apple-darwin` for Intel),
 plus its `.sha256` file:
 
 ```sh
 cd ~/Downloads
-shasum -a 256 -c linux-app-install-helper-*-apple-darwin.sha256   # must say OK
-tar xf linux-app-install-helper-*-apple-darwin.tar.gz
+shasum -a 256 -c tux-app-installer-*-apple-darwin.sha256   # must say OK
+tar xf tux-app-installer-*-apple-darwin.tar.gz
 mkdir -p ~/.local/bin
-install -m755 linux-app-install-helper ~/.local/bin/linux-app-install-helper
-ln -sf linux-app-install-helper ~/.local/bin/laih
+install -m755 tuxappins ~/.local/bin/tuxappins
+ln -sf tuxappins ~/.local/bin/tuxappinstaller
 ```
 
 If you downloaded the archive with a browser, macOS may block the binary because it
 isn't signed by Apple. Allow it with
-`xattr -d com.apple.quarantine ~/.local/bin/linux-app-install-helper`.
+`xattr -d com.apple.quarantine ~/.local/bin/tuxappins`.
 Building from source (below) works on macOS too (`brew install rust`).
 
 ### Windows
 
 Install [Chocolatey](https://chocolatey.org/install) first. Download the
-`x86_64-pc-windows-msvc` `.zip` from [Releases](https://github.com/DansPK/linux-app-install-helper/releases)
+`x86_64-pc-windows-msvc` `.zip` from [Releases](https://github.com/DansPK/TuxAppInstaller/releases)
 plus its `.sha256` file, and check it in PowerShell:
 
 ```powershell
-(Get-FileHash .\linux-app-install-helper-*-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash
-Get-Content .\linux-app-install-helper-*-x86_64-pc-windows-msvc.sha256   # the hashes must match
+(Get-FileHash .\tux-app-installer-*-x86_64-pc-windows-msvc.zip -Algorithm SHA256).Hash
+Get-Content .\tux-app-installer-*-x86_64-pc-windows-msvc.sha256   # the hashes must match
 ```
 
-Unzip it and put `linux-app-install-helper.exe` in a folder on your `PATH` (copy it
-as `laih.exe` too for the short name). Run it in Windows Terminal. Chocolatey needs
+Unzip it and put `tuxappins.exe` in a folder on your `PATH` (copy it as
+`tuxappinstaller.exe` too for the full name). Run it in Windows Terminal. Chocolatey needs
 administrator rights: open the terminal "as administrator", or install
-[gsudo](https://github.com/gerardog/gsudo) (`choco install gsudo`) and laih will
+[gsudo](https://github.com/gerardog/gsudo) (`choco install gsudo`) and TuxAppInstaller will
 use it to ask for elevation only when installing. npm and pipx work on Windows too.
 
 ### From source (any distro, macOS or Windows)
@@ -148,31 +148,31 @@ use it to ask for elevation only when installing. npm and pipx work on Windows t
 You need [Rust](https://www.rust-lang.org/tools/install) 1.77.2 or newer.
 
 ```sh
-git clone https://github.com/DansPK/linux-app-install-helper.git
-cd linux-app-install-helper
+git clone https://github.com/DansPK/TuxAppInstaller.git
+cd TuxAppInstaller
 ./install.sh
 ```
 
-This builds the app and installs `linux-app-install-helper` and `laih` to
+This builds the app and installs `tuxappins` and `tuxappinstaller` to
 `~/.local/bin` (no root needed). Remove it with `./install.sh uninstall`.
 
 ### Arch Linux package
 
 ```sh
-git clone https://github.com/DansPK/linux-app-install-helper.git
-cd linux-app-install-helper/packaging
+git clone https://github.com/DansPK/TuxAppInstaller.git
+cd TuxAppInstaller/packaging
 makepkg -si
 ```
 
-This installs to `/usr/bin`. Remove it with `sudo pacman -R linux-app-install-helper`.
+This installs to `/usr/bin`. Remove it with `sudo pacman -R tux-app-installer`.
 
 ## Usage
 
 ```sh
-laih            # open the app
-laih firefox    # open it and search for "firefox" right away
-laih --ask      # let the package manager ask its own yes/no questions
-laih --help
+tuxappins            # open the app
+tuxappins firefox    # open it and search for "firefox" right away
+tuxappins --ask      # let the package manager ask its own yes/no questions
+tuxappins --help
 ```
 
 Start typing to search. `✓` marks installed apps and `●` marks apps you've selected. A red
@@ -208,7 +208,7 @@ Start typing to search. `✓` marks installed apps and `●` marks apps you've s
 
 ## How it works
 
-laih is a front end: it runs your package manager's own commands and reads their
+TuxAppInstaller is a front end: it runs your package manager's own commands and reads their
 output. Searching, browsing and checking for updates never need root. Installing,
 removing and updating show you the exact command (for example `sudo apt install …`,
 `sudo dnf upgrade …`, `yay -S …`, `flatpak install …`) and run it in your terminal
@@ -225,13 +225,13 @@ Notes for some distros:
 - **openSUSE Tumbleweed**: "update everything" uses `zypper dup`, as recommended for
   rolling releases.
 - **Tamper checks**: your package manager already refuses packages whose signature or
-  checksum is wrong. laih reads its config (`/etc/pacman.conf`, apt sources and
+  checksum is wrong. TuxAppInstaller reads its config (`/etc/pacman.conf`, apt sources and
   `apt.conf.d`, dnf/yum/zypper repo files, Flatpak remotes) and warns in the confirm
   popup when a setting lets unsigned packages in. AUR packages are built from
-  user-submitted PKGBUILDs: laih fetches the PKGBUILD and reports whether each
+  user-submitted PKGBUILDs: TuxAppInstaller fetches the PKGBUILD and reports whether each
   downloaded file has a checksum (`✓`), is a git source (normal for `-git` packages),
   is not checked (`SKIP`, `⚠`) or has no checksums at all (`✗`). Note that
-  auto-answering also skips the AUR helper's PKGBUILD review; use `laih --ask` if you
+  auto-answering also skips the AUR helper's PKGBUILD review; use `tuxappins --ask` if you
   review PKGBUILDs before building.
 - **Dependencies** are worked out without root, in the background while the install
   popup is open: `pacman -Sp` (everything pacman would install) and the optional
@@ -247,14 +247,14 @@ Notes for some distros:
 - **Homebrew**: found on your `PATH` or in `/home/linuxbrew/.linuxbrew`. Brew checks the
   sha256 of every download itself. "Update everything" runs `brew update` and `brew upgrade`.
 - **Chocolatey**: the details pane shows each package's moderation status (approved,
-  exempted or not approved) and whether choco checks download checksums. laih warns
+  exempted or not approved) and whether choco checks download checksums. TuxAppInstaller warns
   when `checksumFiles` is off, `allowEmptyChecksums` is on, or a source uses plain
   `http://`. "Update everything" runs `choco upgrade all`.
 - **npm**: updates use `npm install -g name@latest`, because `npm update -g` stays
   inside the saved version range and misses major versions. npm checks the integrity
   hash of every download.
   Distro npm (Arch, Debian, Fedora…) keeps global packages in `/usr`, where the
-  system package manager also installs npm itself and some modules. laih hides the
+  system package manager also installs npm itself and some modules. TuxAppInstaller hides the
   modules your package manager owns, so they can't be removed through npm, and won't
   `sudo npm install -g` into `/usr`: run `npm config set prefix ~/.local` (with
   `~/.local/bin` on your `PATH`) to install global packages as your own user.
@@ -272,11 +272,11 @@ Notes for some distros:
   as apps and, for anything else, hides names like `lib*`, `*-dev`, `*-doc`, `python3-*`,
   `fonts-*` or `*-plugins`; npm and PyPI results are always kept.
 - If `sudo` isn't installed but `doas` is, `doas` is used. When run as root, no prefix
-  is added. On Windows, `gsudo` is used when laih isn't already elevated.
+  is added. On Windows, `gsudo` is used when TuxAppInstaller isn't already elevated.
 
 ### Vulnerability checks
 
-laih looks up known vulnerabilities for the version you have (or would install).
+TuxAppInstaller looks up known vulnerabilities for the version you have (or would install).
 It does this for the app you select (details pane), for the Installed and Updates
 lists once they have loaded (one batched request), and for the apps in the install /
 update popup. Search results are not checked as you type. Results are kept for the session.
@@ -286,11 +286,11 @@ What goes where:
 - **api.osv.dev** gets the **names and versions** of the packages being checked (npm,
   PyPI, and repo packages on the distros below), over HTTPS. On Debian, Ubuntu and
   Alpine that is the source package name (`glibc` for `libc6`). Nothing else is sent.
-- **Arch**: laih downloads the public list
+- **Arch**: TuxAppInstaller downloads the public list
   `https://security.archlinux.org/issues/all.json` once per run and matches it locally.
   Nothing about your packages is sent.
-- `LAIH_NO_VULN=1 laih` turns all of this off; the details pane then says
-  `off (LAIH_NO_VULN=1)`.
+- `NO_VULN_CHECK=1 tuxappins` turns all of this off; the details pane then says
+  `off (NO_VULN_CHECK=1)`.
 
 | Source | Database | Checked |
 | --- | --- | --- |
@@ -301,7 +301,7 @@ What goes where:
 | openSUSE Leap and Tumbleweed (zypper) | OSV (`openSUSE:Leap 15.6`, `openSUSE:Tumbleweed`) | ✓ |
 | npm | OSV (`npm`) | ✓ |
 | PyPI (pipx / pip) | OSV (`PyPI`) | ✓ |
-| Fedora, RHEL, CentOS, SLE, Void, other distros | none in OSV that laih can map | `? not checked` |
+| Fedora, RHEL, CentOS, SLE, Void, other distros | none in OSV that TuxAppInstaller can map | `? not checked` |
 | AUR, Flatpak, Snap, Homebrew, Chocolatey | none | `? not checked` |
 
 The details pane shows `✓ no known vulnerabilities`, `⚠ N known vulnerabilities,
@@ -314,7 +314,7 @@ and appear first. A lookup that fails says `? couldn't check: …`, never `✓`.
 ## Known limitations
 
 - **npm with your distro's npm** (Arch, Debian, Fedora…): its global folder is `/usr`,
-  so laih won't install there unless you run it as root. Run
+  so TuxAppInstaller won't install there unless you run it as root. Run
   `npm config set prefix ~/.local` (with `~/.local/bin` on your `PATH`) once to
   install global packages as your own user. Modules your system package manager
   installed (npm itself, node-gyp…) are hidden from the npm list: manage them with
@@ -325,7 +325,7 @@ and appear first. A lookup that fails says `? couldn't check: …`, never `✓`.
   `pip install --user`. Install pipx (`python-pipx` on Arch, `pipx` on Debian/Ubuntu).
 - **npm and PyPI packages aren't signed or reviewed**: anyone can publish them. The
   confirm popup says so.
-- **Chocolatey needs administrator rights**: start laih in a terminal opened "as
+- **Chocolatey needs administrator rights**: start `tuxappins` in a terminal opened "as
   administrator", or install [gsudo](https://github.com/gerardog/gsudo).
 - **Chocolatey installs aren't tested automatically**: CI reads real choco output on
   Windows (search, info, installed, outdated, settings), but doesn't install anything.
@@ -333,7 +333,7 @@ and appear first. A lookup that fails says `? couldn't check: …`, never `✓`.
 - **Dependency list**: not shown yet for dnf, yum and zypper (they list it themselves
   when they run). AUR packages show their direct dependencies only. Optional
   dependencies that are a group or a virtual name (pacman's `firefox-i18n`,
-  `hunspell-dictionary`) aren't offered, so laih never picks a provider for you.
+  `hunspell-dictionary`) aren't offered, so TuxAppInstaller never picks a provider for you.
   The apk, xbps and Homebrew lookups haven't been tried on real installs yet.
 - **Vulnerability checks don't cover everything**: no database is used for the AUR,
   Flatpak, Snap, Homebrew, Chocolatey or Fedora / RHEL / SLE, and Linux Mint, Pop!_OS and

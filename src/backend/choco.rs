@@ -1,8 +1,8 @@
 //! Chocolatey, the Windows package manager. Installing, removing and
-//! upgrading need an elevated (administrator) shell: when laih isn't
+//! upgrading need an elevated (administrator) shell: when the app isn't
 //! elevated, commands go through `gsudo` if it is installed (the root
-//! prefix from `Backends::detect`), else the details pane says to run laih
-//! as administrator.
+//! prefix from `Backends::detect`), else the details pane says to run the
+//! app as administrator.
 //!
 //! `--limit-output` (`-r`) makes choco print `name|version` style rows
 //! without headers or colors.
@@ -237,18 +237,18 @@ fn checksum_status(features: &str) -> String {
     }
 }
 
-/// Text telling the user how to get admin rights, when laih has none and
+/// Text telling the user how to get admin rights, when we have none and
 /// there's no gsudo to get them.
 fn admin_note(elevated: bool, root_cmd: &[String]) -> Option<String> {
     (!elevated && root_cmd.is_empty()).then(|| {
-        "Chocolatey needs administrator rights: run laih from a terminal opened \
+        "Chocolatey needs administrator rights: run tuxappins from a terminal opened \
          \"as administrator\", or install gsudo (choco install gsudo)"
             .to_string()
     })
 }
 
-/// Why choco commands would fail right now, if they would: laih isn't
-/// elevated and has no gsudo. For `install_cmds` (or the confirm popup).
+/// Why choco commands would fail right now, if they would: we aren't
+/// elevated and have no gsudo. For `install_cmds` (or the confirm popup).
 pub(crate) fn admin_error(b: &Backends) -> Option<String> {
     admin_note(elevated(), &b.root_cmd)
 }
@@ -515,7 +515,7 @@ git 2.47.1 [Approved] Downloads cached for licensed users
         let git =
             found.iter().find(|p| p.name == "git").unwrap_or_else(|| panic!("{found:?}\n--- raw:\n{raw}"));
         assert!(!git.version.is_empty(), "{git:?}");
-        let (_, errors) = within(None, || search(&b, "zzqqxx-no-such-package-laih"));
+        let (_, errors) = within(None, || search(&b, "zzqqxx-no-such-package"));
         assert!(errors.is_empty(), "search for a missing name: {errors:?}");
 
         let (rows, errors) = within(None, || details(&b, git));

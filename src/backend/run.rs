@@ -261,7 +261,7 @@ mod tests {
 
     #[test]
     fn missing_command_is_reported() {
-        let (out, errors) = within(None, || output("laih-no-such-command", ["x"]));
+        let (out, errors) = within(None, || output("no-such-command-zzqqxx", ["x"]));
         assert!(out.is_empty());
         assert_eq!(errors.len(), 1);
     }
@@ -314,7 +314,7 @@ mod tests {
     fn windows_runs_cmd_shims_with_quoted_args() {
         // npm and pipx are .cmd files that pass on %*; a search query must reach
         // them as one quoted argument, never as cmd.exe syntax.
-        let dir = std::env::temp_dir().join(format!("laih-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("run-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let shim = dir.join("shim.cmd");
         std::fs::write(&shim, "@echo off\r\necho %*\r\n").unwrap();

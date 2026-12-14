@@ -210,14 +210,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
-name = "linux-app-install-helper"
-version = "0.4.0"
-dependencies = [
- "ratatui",
- "signal-hook",
-]
-
-[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -447,6 +439,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "tux-app-installer"
+version = "0.4.0"
+dependencies = [
+ "ratatui",
+ "signal-hook",
 ]
 
 [[package]]

@@ -1,11 +1,11 @@
 # Arch Linux package, built from the parent source folder:
 #   cd packaging && makepkg -si
-pkgname=linux-app-install-helper
+pkgname=tux-app-installer
 pkgver=0.4.0
 pkgrel=1
 pkgdesc="Minimal TUI to search, install, update and remove apps (pacman/AUR, Flatpak, Snap)"
 arch=('x86_64' 'aarch64')
-url="https://github.com/DansPK/linux-app-install-helper"
+url="https://github.com/DansPK/TuxAppInstaller"
 license=('MIT')
 depends=('pacman' 'sudo' 'gcc-libs' 'glibc')
 makedepends=('cargo')
@@ -14,8 +14,8 @@ optdepends=('yay: AUR support'
             'pacman-contrib: fresh update checks without root (checkupdates)'
             'flatpak: Flatpak support'
             'snapd: Snap support')
-conflicts=('arch-app-install-helper')
-replaces=('arch-app-install-helper')
+conflicts=('linux-app-install-helper')
+replaces=('linux-app-install-helper')
 options=('!lto' '!debug')
 
 build() {
@@ -26,8 +26,8 @@ build() {
 
 package() {
     cd "$startdir/.."
-    install -Dm755 "$srcdir/target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
-    ln -s "$pkgname" "$pkgdir/usr/bin/laih"
+    install -Dm755 "$srcdir/target/release/tuxappins" "$pkgdir/usr/bin/tuxappins"
+    ln -s tuxappins "$pkgdir/usr/bin/tuxappinstaller"
     install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 README.md "$pkgdir/usr/share/doc/$pkgname/README.md"
 }

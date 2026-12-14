@@ -79,7 +79,7 @@ fn installed_set(b: &Backends) -> HashSet<String> {
 // distro packages npm itself and some modules into /usr/lib/node_modules.
 // Removing or updating those with npm would break files the system package
 // manager owns, and `sudo npm install -g` writes untracked files into its
-// tree. So laih hides the distro's modules and won't install there with sudo.
+// tree. So we hide the distro's modules and don't install there with sudo.
 
 /// The distro's own prefix: only /usr. /usr/local and user prefixes are fine.
 fn distro_prefix(prefix: &str) -> bool {
@@ -607,7 +607,7 @@ mod tests {
     #[cfg(unix)]
     fn prefix_writable_walks_to_existing_ancestor() {
         let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("laih-npm-test-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("npm-test-{}-{nanos}", std::process::id()));
         std::fs::create_dir_all(dir.join("lib/node_modules")).unwrap();
 
         assert!(!prefix_writable(""));

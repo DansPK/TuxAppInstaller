@@ -1,5 +1,5 @@
 //! A small JSON reader for the package managers that print JSON (npm,
-//! pipx, pip, PyPI), so laih needs no serde dependency. Numbers, booleans
+//! pipx, pip, PyPI), so the app needs no serde dependency. Numbers, booleans
 //! and null are recognised but their values are not kept.
 
 #[derive(Clone, Debug, PartialEq)]
