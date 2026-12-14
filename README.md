@@ -208,8 +208,8 @@ once you confirm.
 
 Notes for some distros:
 
-- **Arch**: updates are checked with `checkupdates` (from `pacman-contrib`) when it's
-  installed, so the check is fresh and safe without root. Arch doesn't support updating
+- **Arch**: updates are checked with `checkupdates` (from `pacman-contrib`, which also
+  needs `fakeroot`) when both are installed, so the check is fresh and safe without root. Arch doesn't support updating
   single repo packages (partial upgrades), so updating any repo package runs a full
   `yay -Syu` / `sudo pacman -Syu`. AUR, Flatpak, Snap and Homebrew apps can be updated one by one.
 - **Debian / Ubuntu**: the update list comes from the package lists of your last

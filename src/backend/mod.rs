@@ -213,7 +213,8 @@ pub struct Backends {
     /// `choco` (Chocolatey) is installed.
     pub choco: bool,
     /// `checkupdates` (pacman-contrib) checks a fresh copy of the sync
-    /// databases without root. Without it we fall back to `pacman -Qu`.
+    /// databases without root. It needs `fakeroot`, which pacman-contrib
+    /// only lists as optional. Without both we fall back to `pacman -Qu`.
     pub checkupdates: bool,
     /// Prefix for commands that need root: ["sudo"], ["doas"], or nothing
     /// when already root. On Windows: nothing when elevated (administrator),
@@ -251,7 +252,7 @@ impl Backends {
             npm: npm::find(),
             pip: pip::find(),
             choco: choco::find(),
-            checkupdates: which("checkupdates"),
+            checkupdates: which("checkupdates") && which("fakeroot"),
             root_cmd,
             distro: if cfg!(target_os = "macos") {
                 format!("macOS {}", output("sw_vers", ["-productVersion"]).trim()).trim().to_string()
@@ -1133,6 +1134,22 @@ mod tests {
             println!("{s:?} installed: {mine:?}");
         }
         println!("full update: {:?}", full_update_cmds(&b));
+    }
+
+    /// The update check of every source on this machine, as the Updates tab
+    /// runs it. Read-only. `cargo test -- --ignored live_updates --nocapture`
+    #[test]
+    #[ignore]
+    fn live_updates() {
+        let b = Backends::detect();
+        println!("native: {:?}, checkupdates: {}", b.native, b.checkupdates);
+        for s in search_sources(&b) {
+            let (ups, errors) = within(None, || updates_source(&b, s));
+            let ups: Vec<String> =
+                ups.iter().map(|u| format!("{} {} -> {:?}", u.name, u.version, u.new_version)).collect();
+            println!("{s:?}: {} updates {ups:?}", ups.len());
+            assert!(errors.is_empty(), "{s:?} updates: {errors:?}");
+        }
     }
 
     /// Real dependency lookup through the detected package manager for the
