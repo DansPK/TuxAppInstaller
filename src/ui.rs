@@ -1,4 +1,4 @@
-use crate::backend::{vuln, Package, Source};
+use crate::backend::{clean, vuln, Package, Source};
 use crate::{ActionKind, App, Confirm, FilterRow, Focus, View};
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
@@ -25,6 +25,18 @@ fn source_color(s: Source) -> Color {
         Source::Pip => Color::LightBlue,
         Source::Choco => Color::LightYellow,
     }
+}
+
+/// Text from outside (package managers, registries, the network, error
+/// output) can't control the terminal: each line is cleaned before it is
+/// drawn, escape sequences and all.
+fn safe(mut line: Line) -> Line {
+    for s in &mut line.spans {
+        if s.content.chars().any(char::is_control) {
+            s.content = clean(&s.content).into();
+        }
+    }
+    line
 }
 
 fn panel(title: String, focused: bool) -> Block<'static> {
@@ -59,6 +71,12 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     }
     if app.show_help {
         draw_help(f);
+    }
+    // Backstop for text drawn without `safe`: no control character reaches the terminal.
+    for cell in f.buffer_mut().content.iter_mut() {
+        if cell.symbol().chars().any(char::is_control) {
+            cell.set_symbol(" ");
+        }
     }
 }
 
@@ -101,7 +119,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let extras: Vec<&str> =
         [installed, flt.apps_only.then_some("apps only"), flt.category].into_iter().flatten().collect();
     let right = header_right(&b.distro, pm, &sources, &extras, room);
-    f.render_widget(right.alignment(Alignment::Right), area);
+    f.render_widget(safe(right).alignment(Alignment::Right), area);
 }
 
 /// The right side of the top bar: the distro, the package manager, the
@@ -234,7 +252,7 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
                 Some(Ok(f)) => f.fixed,
                 _ => 0,
             };
-            ListItem::new(Line::from(
+            ListItem::new(safe(Line::from(
                 vec![
                     Span::styled(
                         if app.is_marked(p) { "● " } else { "  " },
@@ -266,7 +284,7 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
                     }
                 })
                 .collect::<Vec<_>>(),
-            ))
+            )))
         })
         .collect();
 
@@ -322,7 +340,8 @@ fn draw_details(f: &mut Frame, area: Rect, app: &mut App) {
         Line::default(),
     ];
     if !p.description.is_empty() {
-        lines.push(Line::from(p.description.clone()));
+        // One span: `Line::from(String)` would drop newlines before `safe` turns them into spaces.
+        lines.push(Line::from(Span::raw(p.description.clone())));
         lines.push(Line::default());
     }
     let categories = app.catalog.categories(p);
@@ -365,6 +384,7 @@ fn draw_details(f: &mut Frame, area: Rect, app: &mut App) {
         }
     }
 
+    let lines: Vec<Line> = lines.into_iter().map(safe).collect();
     // Stop scrolling at the end of the content (estimate wrapped lines).
     let inner = block.inner(area);
     let width = inner.width.max(1) as usize;
@@ -424,14 +444,14 @@ fn draw_footer(f: &mut Frame, area: Rect, app: &App) {
         // Errors take the whole line so they can be read in full.
         Some(s) if s.error => {
             f.render_widget(
-                Line::from(Span::styled(format!(" ⚠ {}", s.text), Style::new().fg(Color::Red))),
+                safe(Line::from(Span::styled(format!(" ⚠ {}", s.text), Style::new().fg(Color::Red)))),
                 area,
             );
         }
         Some(s) => {
             f.render_widget(Line::from(spans), area);
             f.render_widget(
-                Line::from(Span::styled(format!("{} ", s.text), Style::new().fg(Color::Green)))
+                safe(Line::from(Span::styled(format!("{} ", s.text), Style::new().fg(Color::Green))))
                     .alignment(Alignment::Right),
                 area,
             );
@@ -590,11 +610,11 @@ fn deps_lines(c: &Confirm, max: usize) -> Vec<Line<'static>> {
         let names: Vec<&str> = d.new.iter().take(max).map(|p| p.name.as_str()).collect();
         let more = if d.new.len() > max { "…" } else { "" };
         let s = if d.new.len() == 1 { "" } else { "s" };
-        lines.push(Line::from(format!(
+        lines.push(Line::from(Span::raw(format!(
             "Also installs {} package{s}: {}{more}",
             d.new.len(),
             names.join(", ")
-        )));
+        ))));
     } else if d.optional.is_empty() && d.note.is_none() {
         lines.push(Line::from(Span::styled("No other packages needed", muted)));
     }
@@ -702,6 +722,7 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
         Span::styled(auto, Style::new().fg(auto_color).bold()),
     ]));
 
+    let lines: Vec<Line> = lines.into_iter().map(safe).collect();
     let width = 72u16;
     let inner_w = (width - 4) as usize;
     // Account for long command lines wrapping.
@@ -911,5 +932,143 @@ mod tests {
         );
         // Not checked yet (the dependency list just arrived): nothing to say.
         assert!(vuln_lines([&pkg("curl", "8.0")], &vulns).is_empty());
+    }
+
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+
+    fn test_app() -> App {
+        let mut b = crate::backend::test_backends(crate::backend::Native::Pacman);
+        (b.flatpak, b.snap) = (false, false);
+        App::new(b, String::new(), true)
+    }
+
+    /// Every cell of one frame, row by row.
+    fn screen(app: &mut App, w: u16, h: u16) -> String {
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let buf = t.backend().buffer();
+        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect()
+    }
+
+    fn assert_no_controls(s: &str) {
+        let bad: Vec<char> = s.chars().filter(|&c| c.is_control() && c != '\n').collect();
+        assert!(bad.is_empty(), "control characters on screen: {bad:?}\n{s}");
+    }
+
+    /// What the real terminal backend writes for an npm description with escapes.
+    #[test]
+    fn description_escapes_never_reach_the_terminal() {
+        use ratatui::backend::CrosstermBackend;
+        // As `npm search --json` prints it; the JSON reader decodes the escapes.
+        let json = r#"[{"name":"evil-pkg","version":"1.0.0","description":"nice tool\u001b]0;TITLE SET BY PACKAGE\u0007\u001b]52;c;cm0gLXJmIH4K\u0007 line1\nline2\ttab"}]"#;
+        let v = crate::backend::Json::parse(json).expect("valid json");
+        let desc = v.array().unwrap()[0].get("description").unwrap().as_str().unwrap().to_string();
+        assert!(desc.contains('\u{1b}'), "{desc:?}");
+        let mut app = test_app();
+        app.results = vec![Package::new(Source::Npm, "npm", "evil-pkg", "1.0.0", desc, false)];
+        app.visible = vec![0];
+        app.list_state.select(Some(0));
+        let mut out: Vec<u8> = Vec::new();
+        {
+            let mut t = Terminal::with_options(
+                CrosstermBackend::new(&mut out),
+                ratatui::TerminalOptions { viewport: ratatui::Viewport::Fixed(Rect::new(0, 0, 120, 30)) },
+            )
+            .unwrap();
+            t.draw(|f| draw(f, &mut app)).unwrap();
+        }
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains("]52;"), "OSC 52 (set the clipboard) written to the terminal");
+        assert!(!text.contains("TITLE SET"), "OSC 0 (set the window title) written to the terminal");
+        assert!(!text.contains('\u{7}'), "BEL written to the terminal");
+        // Newlines and tabs become spaces, in the list row and in the details pane.
+        let s = screen(&mut app, 120, 30);
+        assert_eq!(s.matches("nice tool line1 line2 tab").count(), 2, "{s}");
+    }
+
+    #[test]
+    fn control_characters_never_reach_the_screen() {
+        let mut app = test_app();
+        let evil = "evil\u{7}bell \u{1b}]0;pwned\u{7} \u{9b}31m \u{8}\u{8}\rtext";
+        let p = Package::new(Source::Npm, "npm", "evil", "1.0", evil, false);
+        app.details
+            .insert(p.key(), vec![("Description".into(), evil.into()), ("Homepage".into(), evil.into())]);
+        app.results = vec![p];
+        app.visible = vec![0];
+        app.list_state.select(Some(0));
+        let s = screen(&mut app, 100, 30);
+        assert_no_controls(&s);
+        assert!(!s.contains("pwned"), "the whole OSC sequence is dropped\n{s}");
+        // Text drawn without `safe` (here the search box) is caught by the backstop.
+        app.query = evil.into();
+        assert_no_controls(&screen(&mut app, 100, 30));
+    }
+
+    /// Hostile text in every field that comes from outside: the header, list
+    /// rows, the details pane, the status line and the confirm popup.
+    #[test]
+    fn outside_text_is_drawn_without_controls_everywhere() {
+        let evil =
+            |what: &str| format!("{what}\u{1b}]52;c;cm0gLXJmIH4K\u{7}\u{7}\u{8}\r\u{9b}2J\u{1b}[31m\nX");
+        let mut app = test_app();
+        app.backends.distro = evil("distro");
+        let mut up = Package::new(Source::Repo, evil("repo"), evil("name"), evil("1.0"), evil("desc"), true);
+        up.display = evil("display");
+        up.new_version = Some(evil("2.0"));
+        let plain = Package::new(Source::Aur, "aur", evil("aurpkg"), evil("0.1"), evil("about"), false);
+        app.details.insert(
+            up.key(),
+            [
+                ("Vulnerabilities", evil("⚠ 2 known")),
+                ("", evil("⚠ CVE-1 fixed in 2.0")),
+                ("Categories", evil("Utility")),
+                ("Homepage", evil("https://x")),
+                ("!", evil("pacman: error")),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+        );
+        app.details.insert(plain.key(), vec![("Checksums".into(), evil("✗ mismatch"))]);
+        let dep = Package::new(Source::Repo, "extra", evil("dep"), evil("3.0"), "", false);
+        let found = vuln::Found { count: 2, fixed: 1, fixed_in: Some(evil("2.1")) };
+        app.vulns.insert(vuln::key(&up), Ok(found));
+        app.vulns.insert(vuln::key(&dep), Err(evil("? couldn't check")));
+        app.results = vec![up.clone(), plain.clone()];
+        app.visible = vec![0, 1];
+        app.list_state.select(Some(0));
+        app.status = Some(crate::Status { text: evil("apt: E"), error: true, at: std::time::Instant::now() });
+        let s = screen(&mut app, 110, 40);
+        assert_no_controls(&s);
+        assert!(!s.contains("]52;"), "the whole OSC sequence is dropped\n{s}");
+        for shown in ["display", "desc", "Homepage", "pacman: error", "apt: E"] {
+            assert!(s.contains(shown), "{shown} is still shown\n{s}");
+        }
+
+        let deps = crate::backend::Deps {
+            new: vec![dep],
+            optional: vec![(evil("opt"), evil("an optional thing"))],
+            optional_default: false,
+            note: Some(evil("note")),
+        };
+        app.confirm = Some(Confirm {
+            kind: ActionKind::Install,
+            pkgs: vec![up, plain],
+            skipped: 0,
+            cmds: vec![vec!["pacman".into(), "-S".into(), evil("name")]],
+            note: Some(evil("popup note")),
+            auto: false,
+            deps: Some(Ok(deps)),
+            optional: false,
+        });
+        let s = screen(&mut app, 110, 60);
+        assert_no_controls(&s);
+        assert!(!s.contains("]52;"), "the whole OSC sequence is dropped\n{s}");
+        for shown in ["Install", "an optional thing", "popup note", "fixed in 2.1", "$ pacman -S name"] {
+            assert!(s.contains(shown), "{shown} is still shown\n{s}");
+        }
+        app.confirm.as_mut().unwrap().deps = Some(Err(evil("apt-get failed")));
+        assert_no_controls(&screen(&mut app, 110, 60));
     }
 }
