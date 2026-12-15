@@ -168,7 +168,8 @@ fn shorten(s: &str, max: usize) -> String {
     }
 }
 
-/// Run a command quietly and return its stdout (ANSI colors stripped).
+/// Run a command quietly and return its stdout (terminal controls stripped,
+/// see [`super::strip_controls`]).
 /// Never blocks longer than [`TIMEOUT`]; failures are reported to the
 /// surrounding [`within`] call instead of being returned.
 pub(crate) fn output<I, S>(cmd: &str, args: I) -> String
@@ -210,8 +211,8 @@ where
     };
     track(child.id(), false);
 
-    let stdout = super::strip_ansi(&String::from_utf8_lossy(&out.join().unwrap_or_default()));
-    let stderr = super::strip_ansi(&String::from_utf8_lossy(&err.join().unwrap_or_default()));
+    let stdout = super::strip_controls(&String::from_utf8_lossy(&out.join().unwrap_or_default()), true);
+    let stderr = super::strip_controls(&String::from_utf8_lossy(&err.join().unwrap_or_default()), true);
     match status {
         None if cancelled() => {}
         None => report(format!("{cmd} took too long and was stopped")),

@@ -1142,7 +1142,7 @@ fn run_verify(argv: &[String]) -> io::Result<std::process::ExitStatus> {
     if let Some(out) = child.stdout.take() {
         for line in io::BufReader::new(out).lines() {
             let line = line?;
-            println!("{line}");
+            println!("{}", backend::clean(&line));
             problems += usize::from(!line.trim().is_empty());
         }
     }
@@ -1170,7 +1170,8 @@ fn run_external(terminal: &mut DefaultTerminal, cmds: &[Vec<String>], verify: bo
 
     let mut ok = true;
     for argv in cmds {
-        println!("\n\x1b[1;34m::\x1b[0m \x1b[1m{}\x1b[0m\n", argv.join(" "));
+        // Package names come from outside: shown cleaned, run as they are.
+        println!("\n\x1b[1;34m::\x1b[0m \x1b[1m{}\x1b[0m\n", backend::clean(&argv.join(" ")));
         let result = if verify {
             run_verify(argv)
         } else {

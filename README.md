@@ -233,6 +233,10 @@ Notes for some distros:
   is not checked (`SKIP`, `⚠`) or has no checksums at all (`✗`). Note that
   auto-answering also skips the AUR helper's PKGBUILD review; use `tuxappins --ask` if you
   review PKGBUILDs before building.
+- **Untrusted text**: names, descriptions and errors come from package managers,
+  registries and the network, where anyone can publish. TuxAppInstaller draws them
+  without terminal control characters and escape sequences, so a package description
+  can't set your window title, write to your clipboard or redraw the screen.
 - **Dependencies** are worked out without root, in the background while the install
   popup is open: `pacman -Sp` (everything pacman would install) and the optional
   dependencies from `pacman -Si` that `pacman -T` reports missing; for AUR packages
