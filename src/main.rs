@@ -159,6 +159,13 @@ enum Msg {
         seq: u64,
         deps: Result<backend::Deps, String>,
     },
+    /// Commands (and a note) for the confirm popup opened as number `seq`,
+    /// with the errors of the commands run to build them.
+    Cmds {
+        seq: u64,
+        cmds: Result<(backend::Cmds, Option<String>), String>,
+        errors: Vec<String>,
+    },
     /// Known vulnerabilities, by `vuln::key`.
     Vulns(Vec<(String, backend::vuln::Check)>),
     /// The AppStream catalogs (app categories), read once at startup.
@@ -221,8 +228,13 @@ pub struct App {
     pub auto_yes: bool,
     /// Ways the system accepts unsigned / unchecked packages (empty = fine).
     pub trust_warnings: Vec<String>,
-    /// Counts confirm popups; moving it cancels the open popup's dependency check.
+    /// Counts confirm popups; moving it cancels the open popup's dependency
+    /// check and command build.
     deps_seq: Arc<AtomicU64>,
+    /// The confirm popup's commands are still being built (`y` waits).
+    pub preparing: bool,
+    /// Rows the help popup is scrolled down.
+    pub help_scroll: u16,
     /// Known vulnerabilities by `vuln::key` (package and version), for the session.
     pub vulns: HashMap<String, backend::vuln::Check>,
     tx: Sender<Msg>,
@@ -269,6 +281,8 @@ impl App {
             auto_yes,
             trust_warnings,
             deps_seq: Arc::new(AtomicU64::new(0)),
+            preparing: false,
+            help_scroll: 0,
             vulns: HashMap::new(),
             tx,
             rx,
@@ -519,6 +533,27 @@ impl App {
                         let new = deps.as_ref().map(|d| d.new.clone()).unwrap_or_default();
                         c.deps = Some(deps);
                         self.check_vulns(&new);
+                    }
+                }
+                Msg::Cmds { seq, cmds, errors } => {
+                    // Ignored when its popup was closed or replaced.
+                    if seq != self.deps_seq.load(Ordering::SeqCst) || self.confirm.is_none() {
+                        continue;
+                    }
+                    self.preparing = false;
+                    self.show_errors("Preparing the commands", &errors);
+                    match cmds {
+                        Ok((cmds, note)) => {
+                            if let Some(c) = self.confirm.as_mut() {
+                                (c.cmds, c.note) = (cmds, note);
+                            }
+                        }
+                        // Nothing to confirm (e.g. npm can't install here): close the popup.
+                        Err(e) => {
+                            self.confirm = None;
+                            self.deps_seq.fetch_add(1, Ordering::SeqCst);
+                            self.set_status(e, true);
+                        }
                     }
                 }
                 Msg::Vulns(found) => self.vulns.extend(found),
@@ -790,24 +825,21 @@ impl App {
             };
             return self.set_status(what, false);
         }
-        let cmds = match kind {
-            ActionKind::Install => match backend::install_cmds(&self.backends, &pkgs) {
-                Ok(c) => c,
-                Err(e) => return self.set_status(e, true),
-            },
-            ActionKind::Remove => backend::remove_cmds(&self.backends, &pkgs),
-            ActionKind::Update | ActionKind::Verify => unreachable!(),
-        };
         let skipped = total - pkgs.len();
         self.ask(Confirm {
             kind,
-            pkgs,
+            pkgs: pkgs.clone(),
             skipped,
-            cmds,
+            cmds: Vec::new(),
             note: None,
             auto: self.auto_yes,
             deps: None,
             optional: false,
+        });
+        self.build_cmds(move |b| match kind {
+            ActionKind::Install => backend::install_cmds(b, &pkgs).map(|c| (c, None)),
+            ActionKind::Remove => Ok((backend::remove_cmds(b, &pkgs), None)),
+            ActionKind::Update | ActionKind::Verify => unreachable!(),
         });
     }
 
@@ -825,32 +857,47 @@ impl App {
         if pkgs.is_empty() {
             return self.set_status("Nothing to update", false);
         }
-        let (cmds, note) = backend::update_cmds(&self.backends, &pkgs);
         self.ask(Confirm {
             kind: ActionKind::Update,
-            pkgs,
+            pkgs: pkgs.clone(),
             skipped,
-            cmds,
-            note,
+            cmds: Vec::new(),
+            note: None,
             auto: self.auto_yes,
             deps: None,
             optional: false,
         });
+        self.build_cmds(move |b| Ok(backend::update_cmds(b, &pkgs)));
     }
 
     /// Full system update: system packages plus all Flatpak apps / snaps.
     fn prepare_update_all(&mut self) {
         let pkgs = if self.view == View::Updates { self.results.clone() } else { Vec::new() };
-        let cmds = backend::full_update_cmds(&self.backends);
         self.ask(Confirm {
             kind: ActionKind::Update,
             pkgs,
             skipped: 0,
-            cmds,
+            cmds: Vec::new(),
             note: None,
             auto: self.auto_yes,
             deps: None,
             optional: false,
+        });
+        self.build_cmds(|b| Ok((backend::full_update_cmds(b), None)));
+    }
+
+    /// Build the open popup's commands in the background: some builders run
+    /// slow commands (npm, pip). `Msg::Cmds` brings them back.
+    fn build_cmds(
+        &mut self,
+        build: impl FnOnce(&Backends) -> Result<(backend::Cmds, Option<String>), String> + Send + 'static,
+    ) {
+        let seq = self.deps_seq.load(Ordering::SeqCst);
+        let (b, tx, job) = (self.backends.clone(), self.tx.clone(), Job::new(&self.deps_seq));
+        self.preparing = true;
+        thread::spawn(move || {
+            let (cmds, errors) = backend::within(Some(job), || build(&b));
+            let _ = tx.send(Msg::Cmds { seq, cmds, errors });
         });
     }
 
@@ -953,7 +1000,13 @@ impl App {
             return Action::Quit;
         }
         if self.show_help {
-            self.show_help = false;
+            match k.code {
+                KeyCode::Up => self.help_scroll = self.help_scroll.saturating_sub(1),
+                KeyCode::Down => self.help_scroll = self.help_scroll.saturating_add(1),
+                KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(10),
+                KeyCode::PageDown => self.help_scroll = self.help_scroll.saturating_add(10),
+                _ => (self.show_help, self.help_scroll) = (false, 0),
+            }
             return Action::None;
         }
         if let Some(mut c) = self.confirm.take() {
@@ -967,15 +1020,24 @@ impl App {
             if let (KeyCode::Char('o'), Some(Ok(d))) = (k.code, &c.deps) {
                 if !d.optional.is_empty() {
                     c.optional = !c.optional;
-                    if let Ok(cmds) = backend::install_cmds_with(&self.backends, &c.pkgs, d, c.optional) {
-                        c.cmds = cmds;
-                    }
+                    let (pkgs, d, optional) = (c.pkgs.clone(), d.clone(), c.optional);
                     self.confirm = Some(c);
+                    // A new number: a build still running for the old choice is dropped.
+                    self.deps_seq.fetch_add(1, Ordering::SeqCst);
+                    self.build_cmds(move |b| {
+                        backend::install_cmds_with(b, &pkgs, &d, optional).map(|c| (c, None))
+                    });
                     return Action::None;
                 }
             }
-            // The popup closes: stop its dependency check.
+            // Nothing to say yes to before the commands are built.
+            if self.preparing && matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+                self.confirm = Some(c);
+                return Action::None;
+            }
+            // The popup closes: stop its dependency check and command build.
             self.deps_seq.fetch_add(1, Ordering::SeqCst);
+            self.preparing = false;
             if matches!(k.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
                 return Action::Run(c);
             }
@@ -1450,5 +1512,85 @@ mod tests {
         assert_eq!(step(&opts, None, 1), Some(true));
         assert_eq!(step(&opts, None, -1), Some(false));
         assert_eq!(step(&opts, Some(false), 1), None);
+    }
+
+    // ---- commands built off the UI thread (#21) ----
+
+    /// Run the app's message loop until the popup's commands are built.
+    fn wait_for_cmds(app: &mut App) {
+        let t = Instant::now();
+        while app.preparing && t.elapsed() < Duration::from_secs(10) {
+            app.tick();
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.preparing, "the commands never arrived");
+    }
+
+    #[test]
+    fn confirm_popup_opens_before_its_commands_are_built() {
+        let b = backend::test_backends(backend::Native::Pacman);
+        let mut app = App::new(b.clone(), String::new(), true);
+        app.prepare_update_all();
+        assert!(app.preparing && app.confirm.as_ref().is_some_and(|c| c.cmds.is_empty()));
+        // `y` waits for the commands and leaves the popup open.
+        assert!(matches!(app.on_key(KeyEvent::from(KeyCode::Char('y'))), Action::None));
+        assert!(app.confirm.is_some());
+        wait_for_cmds(&mut app);
+        assert_eq!(app.confirm.as_ref().unwrap().cmds, backend::full_update_cmds(&b));
+        // A build for an older popup is dropped.
+        let seq = app.deps_seq.load(Ordering::SeqCst) - 1;
+        app.tx.send(Msg::Cmds { seq, cmds: Ok((vec![vec!["stale".into()]], None)), errors: vec![] }).unwrap();
+        app.tick();
+        assert_eq!(app.confirm.as_ref().unwrap().cmds, backend::full_update_cmds(&b));
+        assert!(matches!(app.on_key(KeyEvent::from(KeyCode::Char('y'))), Action::Run(_)));
+    }
+
+    #[test]
+    fn confirm_popup_closes_when_its_commands_fail() {
+        let mut b = backend::test_backends(backend::Native::Pacman);
+        b.aur_helper = None;
+        let mut app = App::new(b, String::new(), true);
+        app.results = vec![Package::new(Source::Aur, "aur", "yay-bin", "1", "", false)];
+        app.visible = vec![0];
+        app.list_state.select(Some(0));
+        app.prepare(ActionKind::Install);
+        assert!(app.confirm.is_some());
+        wait_for_cmds(&mut app);
+        assert!(app.confirm.is_none());
+        assert!(app.status.as_ref().is_some_and(|s| s.error && s.text.contains("No AUR helper")));
+    }
+
+    /// How long the UI thread waits before each popup opens, and how long
+    /// the commands take in the background, with this machine's npm / pip.
+    /// `cargo test -- --ignored live_popup_opens_at_once --nocapture`
+    #[test]
+    #[ignore]
+    fn live_popup_opens_at_once() {
+        let b = Backends::detect();
+        println!("npm: {}, pip: {:?}", b.npm, b.pip);
+        let pkgs = vec![
+            Package::new(Source::Npm, "npm", "cowsay", "1.6.0", "", false),
+            Package::new(Source::Pip, "pypi", "httpie", "3", "", false),
+        ];
+        for key in ["U", "i", "r"] {
+            let mut app = App::new(b.clone(), String::new(), true);
+            let t = Instant::now();
+            match key {
+                "U" => app.prepare_update_all(),
+                _ => {
+                    app.marked.clone_from(&pkgs);
+                    app.marked.iter_mut().for_each(|p| p.installed = key == "r");
+                    app.prepare(if key == "i" { ActionKind::Install } else { ActionKind::Remove });
+                }
+            }
+            let opened = t.elapsed();
+            wait_for_cmds(&mut app);
+            let cmds = app.confirm.as_ref().map(|c| c.cmds.clone());
+            println!("{key}: popup after {opened:?}, commands after {:?}: {cmds:?}", t.elapsed());
+            if let Some(s) = app.status.as_ref().filter(|s| s.error) {
+                println!("   status: {}", s.text);
+            }
+            assert!(opened < Duration::from_millis(100), "{key}: the UI thread waited {opened:?}");
+        }
     }
 }

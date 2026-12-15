@@ -205,7 +205,7 @@ and the sources that aren't selected.
 | `/` | back to the search box |
 | `pgup` / `pgdn` | scroll the details pane |
 | `R` | refresh / re-check for updates |
-| `?` | help |
+| `?` | help (`↑` `↓` `pgup` `pgdn` scroll it when it doesn't fit, any other key closes it) |
 | `q` / `esc` / `ctrl-c` | quit |
 
 ## How it works

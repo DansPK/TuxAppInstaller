@@ -11,7 +11,8 @@ name = "tuxappins"
 path = "src/main.rs"
 
 [dependencies]
-ratatui = "0.29"
+# line_count: popups size themselves to their wrapped text.
+ratatui = { version = "0.29", features = ["unstable-rendered-line-info"] }
 signal-hook = "0.3"
 
 [profile.release]
