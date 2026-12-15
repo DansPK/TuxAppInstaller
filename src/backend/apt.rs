@@ -18,8 +18,11 @@ fn parse_status(out: &str) -> HashSet<String> {
 }
 
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    let args = std::iter::once("search".to_string()).chain(q.split_whitespace().map(regex_escape));
-    parse_search(&output("apt-cache", args), &installed_names())
+    parse_search(&output("apt-cache", search_args(q)), &installed_names())
+}
+
+pub(super) fn search_args(q: &str) -> Vec<String> {
+    query_args(&["search"], q.split_whitespace().map(regex_escape))
 }
 
 /// `apt-cache search` output: "name - summary".

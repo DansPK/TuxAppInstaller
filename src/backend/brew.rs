@@ -94,13 +94,18 @@ fn parse_desc(out: &str) -> HashMap<String, String> {
         .collect()
 }
 
+/// `brew search --formula|--cask [--desc] -- query`.
+pub(super) fn search_args<'a>(flag: &'a str, desc: bool, query: &'a str) -> Vec<&'a str> {
+    ["search", flag].into_iter().chain(desc.then_some("--desc")).chain(["--", query]).collect()
+}
+
 /// Brew's description search misses some name matches (even the exact
 /// one), so search names too and fill in their descriptions.
 fn search_kind(b: &Backends, repo: &str, query: &str) -> Vec<Package> {
     let f = flag(repo);
     let (by_desc, by_name, installed) = std::thread::scope(|s| {
-        let d = s.spawn(|| run(b, &["search", f, "--desc", query]));
-        let n = s.spawn(|| run(b, &["search", f, query]));
+        let d = s.spawn(|| run(b, &search_args(f, true, query)));
+        let n = s.spawn(|| run(b, &search_args(f, false, query)));
         let i = installed_versions(b, repo);
         (d.join().unwrap_or_default(), n.join().unwrap_or_default(), i)
     });
@@ -426,6 +431,9 @@ mod tests {
         );
         let d = details(&b, jq.iter().find(|p| p.name == "jq").unwrap());
         assert!(d.iter().any(|(k, _)| k == "Version"), "{d:?}");
+        // A query that starts with `-` is searched for, not read as an option (#22).
+        let (cli, errors) = within(None, || search(&b, "-cli"));
+        assert!(errors.is_empty() && cli.iter().any(|p| p.name.contains("-cli")), "{errors:?} {cli:?}");
         if cfg!(target_os = "macos") {
             assert!(b.casks);
             let ff = search(&b, "firefox");

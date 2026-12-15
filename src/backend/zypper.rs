@@ -13,8 +13,11 @@ fn table(out: &str) -> Vec<Vec<String>> {
 }
 
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    let args = ["-q", "--no-refresh", "search", "-t", "package"].into_iter().chain(q.split_whitespace());
-    parse_search(&output("zypper", args))
+    parse_search(&output("zypper", search_args(q)))
+}
+
+pub(super) fn search_args(q: &str) -> Vec<String> {
+    query_args(&["-q", "--no-refresh", "search", "-t", "package"], q.split_whitespace())
 }
 
 fn parse_search(out: &str) -> Vec<Package> {

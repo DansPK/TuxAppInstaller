@@ -315,7 +315,8 @@ M fixed in <version>`, or (muted) `N known vulnerabilities, no fix released yet`
 followed by each one. Debian's and Ubuntu's feeds list many CVEs that no release
 fixes yet: on a test Ubuntu 26.04 system, 9 of 21 manually installed packages had one,
 but only 3 had one that a newer version fixes. So only the fixable ones get the red `!`
-and appear first. A lookup that fails says `? couldn't check: …`, never `✓`.
+and appear first. A lookup that fails says `? couldn't check: …`, never `✓`, and is tried
+again the next time the list loads (`R`) or the popup opens; answers are kept for the session.
 
 ## Known limitations
 

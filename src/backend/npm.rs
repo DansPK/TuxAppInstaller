@@ -23,8 +23,12 @@ fn run(args: &[&str]) -> String {
     output("npm", args.iter().copied())
 }
 
+pub(super) fn search_args(q: &str) -> [&str; 5] {
+    ["search", "--json", "--searchlimit=50", "--", q]
+}
+
 pub fn search(b: &Backends, q: &str) -> Vec<Package> {
-    let out = run(&["search", "--json", "--searchlimit=50", q]);
+    let out = run(&search_args(q));
     // Skip the local `npm ls` when the registry returned nothing.
     if out.trim().is_empty() || out.trim() == "[]" {
         return Vec::new();

@@ -36,18 +36,23 @@ pub fn installed_names() -> HashSet<String> {
 }
 
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    let args = std::iter::once("-Ss".to_string()).chain(q.split_whitespace().map(regex_escape));
-    parse_ss(&output("pacman", args), Source::Repo, &installed_names())
+    parse_ss(&output("pacman", search_args(q)), Source::Repo, &installed_names())
+}
+
+pub(super) fn search_args(q: &str) -> Vec<String> {
+    query_args(&["-Ss"], q.split_whitespace().map(regex_escape))
 }
 
 pub fn aur_search(b: &Backends, q: &str) -> Vec<Package> {
     match &b.aur_helper {
-        Some(h) => {
-            let args = std::iter::once("-Ssa").chain(q.split_whitespace());
-            parse_ss(&output(h, args), Source::Aur, &installed_names())
-        }
+        Some(h) => parse_ss(&output(h, aur_search_args(q)), Source::Aur, &installed_names()),
         None => Vec::new(),
     }
+}
+
+/// yay and paru both take `--`.
+pub(super) fn aur_search_args(q: &str) -> Vec<String> {
+    query_args(&["-Ssa"], q.split_whitespace())
 }
 
 /// `pacman -Sl` ("extra vim 9.2.1453-1 [installed]"): every package in the
@@ -246,7 +251,7 @@ fn dep_name(dep: &str) -> &str {
 
 /// AUR RPC info for `names`, as JSON.
 fn aur_info(names: &[&str]) -> String {
-    let args: Vec<String> = names.iter().map(|n| format!("arg[]={}", n.replace('+', "%2B"))).collect();
+    let args: Vec<String> = names.iter().map(|n| format!("arg[]={}", url_encode(n))).collect();
     let url = format!("https://aur.archlinux.org/rpc/v5/info?{}", args.join("&"));
     output("curl", ["-fsSL", "--max-time", "20", &url])
 }

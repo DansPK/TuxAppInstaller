@@ -30,7 +30,11 @@ fn parse_list(out: &str) -> HashMap<String, (String, String)> {
 
 /// `snap find`: Name Version Publisher Notes Summary...
 pub fn search(q: &str) -> Vec<Package> {
-    parse_find(&output("snap", ["find", q]), &installed_map())
+    parse_find(&output("snap", search_args(q)), &installed_map())
+}
+
+pub(super) fn search_args(q: &str) -> Vec<String> {
+    query_args(&["find"], [q])
 }
 
 fn parse_find(out: &str, installed: &HashMap<String, (String, String)>) -> Vec<Package> {

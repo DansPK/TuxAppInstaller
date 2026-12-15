@@ -284,9 +284,10 @@ pub fn aur_checksums(name: &str) -> Option<(String, String)> {
     }
     let get = |url: &str| output("curl", ["-fsSL", "--max-time", "20", url]);
     // Split packages keep their PKGBUILD under the package base.
-    let info = get(&format!("https://aur.archlinux.org/rpc/v5/info?arg[]={name}"));
+    let info = get(&format!("https://aur.archlinux.org/rpc/v5/info?arg[]={}", url_encode(name)));
     let base = json_str(&info, "PackageBase").unwrap_or_else(|| name.to_string());
-    let pkgbuild = get(&format!("https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h={base}"));
+    let pkgbuild =
+        get(&format!("https://aur.archlinux.org/cgit/aur.git/plain/PKGBUILD?h={}", url_encode(&base)));
     if !pkgbuild.contains("pkgname") {
         return None;
     }

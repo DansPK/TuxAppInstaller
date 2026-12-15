@@ -40,6 +40,12 @@ pub fn key(p: &Package) -> String {
     format!("{}@{}>{}", p.key(), p.version, p.new_version.as_deref().unwrap_or(""))
 }
 
+/// A lookup that couldn't check (offline, timeout…): worth trying again,
+/// unlike an answer or "not checked".
+pub fn failed(c: &Check) -> bool {
+    matches!(c, Err(e) if e.starts_with("? couldn't check"))
+}
+
 /// "2 known vulnerabilities, fixed in 3.0.13".
 pub fn describe(f: &Found) -> String {
     let n = match f.count {

@@ -456,6 +456,27 @@ pub(crate) fn strip_controls(s: &str, keep_lines: bool) -> String {
     out
 }
 
+/// `s` as a URL query value: all but letters, digits and `-._~` is
+/// percent-encoded (a bare `+` means a space, so `c++` would not be found).
+pub(crate) fn url_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// `args`, then `--` and the query: a word like `-git` is searched for
+/// instead of being read as an option.
+pub(crate) fn query_args<S: Into<String>>(args: &[&str], query: impl IntoIterator<Item = S>) -> Vec<String> {
+    args.iter()
+        .map(|a| a.to_string())
+        .chain(["--".to_string()])
+        .chain(query.into_iter().map(Into::into))
+        .collect()
+}
+
 /// Escape regex characters so searches like "c++" work with tools that
 /// take regular expressions (pacman -Ss, apt-cache search).
 pub(crate) fn regex_escape(s: &str) -> String {
@@ -956,6 +977,73 @@ pub fn full_update_cmds(b: &Backends) -> Cmds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn url_encode_keeps_plus_signs() {
+        assert_eq!(url_encode("c++utilities-git"), "c%2B%2Butilities-git");
+        assert_eq!(url_encode("notepad++"), "notepad%2B%2B");
+        assert_eq!(url_encode("lib32-gcc_libs.1~x"), "lib32-gcc_libs.1~x");
+        assert_eq!(url_encode("a b&c=d#é"), "a%20b%26c%3Dd%23%C3%A9");
+    }
+
+    /// Read-only, on a real system (#22, #23):
+    /// `cargo test -- --ignored live_dash_queries_and_plus_names --nocapture`
+    #[test]
+    #[ignore]
+    fn live_dash_queries_and_plus_names() {
+        let b = Backends::detect();
+        for q in ["-git", "-dev", "-q vim", "--help", "c++"] {
+            for s in search_sources(&b) {
+                let (found, errors) = within(None, || search_source(&b, s, q));
+                println!("{s:?} {q:?}: {} results", found.len());
+                assert!(errors.is_empty(), "{s:?} {q:?}: {errors:?}");
+            }
+        }
+        let dash = if b.native == Some(Native::Pacman) { "-git" } else { "-dev" };
+        let (found, _) = within(None, || search_source(&b, Source::Repo, dash));
+        assert!(found.iter().any(|p| p.name.contains(dash)), "{dash}: {} results", found.len());
+        if b.native == Some(Native::Pacman) {
+            for name in ["c++utilities-git", "notepad++"] {
+                let aur = Package::new(Source::Aur, "aur", name, "", "", false);
+                let (info, errors) = within(None, || details(&b, &aur));
+                let sums = info.iter().find(|(k, _)| k == "Checksums");
+                println!("{name}: {sums:?}");
+                assert!(errors.is_empty(), "{name}: {errors:?}");
+                assert!(sums.is_some_and(|(_, v)| !v.starts_with('?')), "{name}: {sums:?}");
+            }
+        }
+    }
+
+    /// A query is always searched for, never read as an option (`-git`, `-q vim`).
+    #[test]
+    fn search_queries_are_never_options() {
+        let q = "-git -q";
+        let after_dashes = [
+            ("pacman", pacman::search_args(q)),
+            ("yay / paru", pacman::aur_search_args(q)),
+            ("apt-cache", apt::search_args(q)),
+            ("snap", snap::search_args(q)),
+            ("flatpak", flatpak::search_args(q)),
+            ("zypper", zypper::search_args(q)),
+            ("yum", yum::search_args(q)),
+            ("apk", apk::search_args(q)),
+            ("npm", npm::search_args(q).map(String::from).to_vec()),
+            ("brew", brew::search_args("--formula", true, q).into_iter().map(String::from).collect()),
+            ("brew", brew::search_args("--cask", false, q).into_iter().map(String::from).collect()),
+        ];
+        for (tool, args) in after_dashes {
+            let end =
+                args.iter().position(|a| a == "--").unwrap_or_else(|| panic!("{tool}: no -- in {args:?}"));
+            assert_eq!(args[end + 1..].join(" "), q, "{tool}: the query follows --: {args:?}");
+            assert!(args[..end].iter().all(|a| !a.contains("git")), "{tool}: {args:?}");
+        }
+        assert_eq!(pacman::search_args("c++ -bin"), ["-Ss", "--", "c\\+\\+", "-bin"]);
+        // xbps-query: the pattern is the value of -s.
+        assert_eq!(xbps::search_args(q), ["-Rs", q]);
+        // choco: leading dashes are dropped instead.
+        assert_eq!(choco::search_term("-git  --q vim"), "git q vim");
+        assert_eq!(choco::search_term("--"), "");
+    }
 
     #[test]
     fn clean_drops_terminal_controls() {

@@ -27,6 +27,8 @@ const NOT_ERRORS: &[&str] = &[
     "no packages found",
     "nothing found",
     "all snaps up to date",
+    // `snap find c++`: the store rejects some characters.
+    "bad query",
     "there are no updates",
     // Owner queries for a file no package owns (pacman, dpkg, apk).
     "no package owns",

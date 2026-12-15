@@ -91,11 +91,25 @@ fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {
         .collect()
 }
 
+/// The query without leading dashes: choco would read `-git` as an option.
+// shortcut: choco's support for `--` is untested here (no choco on the dev machine); use it once checked.
+pub(super) fn search_term(q: &str) -> String {
+    q.split_whitespace()
+        .map(|w| w.trim_start_matches('-'))
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
+    let term = search_term(q);
+    if term.is_empty() {
+        return Vec::new();
+    }
     // 100 is the most the community repository returns in one page.
     let (out, local) = std::thread::scope(|s| {
         let local = s.spawn(local_packages);
-        let out = run(&["search", q, "--limit-output", "--page-size=100"]);
+        let out = run(&["search", &term, "--limit-output", "--page-size=100"]);
         (out, local.join().unwrap_or_default())
     });
     let installed = local.into_iter().map(|(n, _)| n.to_lowercase()).collect();
@@ -517,6 +531,9 @@ git 2.47.1 [Approved] Downloads cached for licensed users
         assert!(!git.version.is_empty(), "{git:?}");
         let (_, errors) = within(None, || search(&b, "zzqqxx-no-such-package"));
         assert!(errors.is_empty(), "search for a missing name: {errors:?}");
+        // A word that starts with `-` is never passed as an option (#22).
+        let (found, errors) = within(None, || search(&b, "-git"));
+        assert!(errors.is_empty() && found.iter().any(|p| p.name == "git"), "{errors:?}");
 
         let (rows, errors) = within(None, || details(&b, git));
         let raw = run(&["info", "git"]);

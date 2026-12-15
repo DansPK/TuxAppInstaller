@@ -5,7 +5,6 @@ use backend::{Backends, Job, Package, Source};
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::widgets::ListState;
 use ratatui::DefaultTerminal;
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, Write};
 use std::process::Command;
@@ -585,12 +584,14 @@ impl App {
     }
 
     /// Look up known vulnerabilities of `pkgs` in one background batch,
-    /// once per package version.
+    /// once per package version: answers are kept for the session, a lookup
+    /// that couldn't check is tried again.
     pub fn check_vulns(&mut self, pkgs: &[Package]) {
         let mut todo: Vec<Package> = Vec::new();
         for p in pkgs {
-            if let Entry::Vacant(e) = self.vulns.entry(backend::vuln::key(p)) {
-                e.insert(Err("? checking for known vulnerabilities…".into()));
+            let key = backend::vuln::key(p);
+            if self.vulns.get(&key).map_or(true, backend::vuln::failed) {
+                self.vulns.insert(key, Err("? checking for known vulnerabilities…".into()));
                 todo.push(p.clone());
             }
         }
@@ -599,8 +600,10 @@ impl App {
         }
         let (b, tx) = (self.backends.clone(), self.tx.clone());
         thread::spawn(move || {
-            let (found, _) = backend::within(None, || backend::vuln::check(&b, &todo));
-            let _ = tx.send(Msg::Vulns(todo.iter().map(backend::vuln::key).zip(found).collect()));
+            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                backend::within(None, || backend::vuln::check(&b, &todo)).0
+            }));
+            let _ = tx.send(Msg::Vulns(vuln_answers(&todo, found.unwrap_or_default())));
         });
     }
 
@@ -1188,6 +1191,18 @@ fn byte_index(s: &str, chars: usize) -> usize {
     s.char_indices().nth(chars).map_or(s.len(), |(i, _)| i)
 }
 
+/// One answer for every package looked up, so none stays at "checking…",
+/// even when the lookup stopped short.
+fn vuln_answers(pkgs: &[Package], found: Vec<backend::vuln::Check>) -> Vec<(String, backend::vuln::Check)> {
+    let mut found = found.into_iter();
+    pkgs.iter()
+        .map(|p| {
+            let stopped = || Err("? couldn't check: the lookup stopped".to_string());
+            (backend::vuln::key(p), found.next().unwrap_or_else(stopped))
+        })
+        .collect()
+}
+
 /// Leave the TUI, run a command in the real terminal (so sudo can ask for a
 /// password and the output is visible), then come back.
 /// Run a verify command, showing its output. dpkg, rpm, apk and xbps only
@@ -1404,6 +1419,45 @@ fn main() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A failed vulnerability lookup is tried again; an answer stays cached.
+    #[test]
+    fn failed_vuln_check_is_tried_again() {
+        let mut b = backend::test_backends(backend::Native::Pacman);
+        (b.flatpak, b.snap) = (false, false);
+        let mut app = App::new(b, String::new(), true);
+        // A Flatpak app: checking it again needs no network.
+        let p = Package::new(Source::Flatpak, "flathub", "org.example.App", "1", "", true);
+        app.vulns.insert(
+            backend::vuln::key(&p),
+            Err("? couldn't check: no answer from api.osv.dev (offline?)".into()),
+        );
+        app.focus = Focus::List;
+        app.on_key(KeyEvent::new(KeyCode::Char('R'), KeyModifiers::NONE));
+        app.check_vulns(std::slice::from_ref(&p));
+        let v = &app.vulns[&backend::vuln::key(&p)];
+        assert!(!matches!(v, Err(e) if e.contains("no answer")), "still: {v:?}");
+
+        let ok = Package::new(Source::Flatpak, "flathub", "org.example.Ok", "1", "", true);
+        app.vulns.insert(backend::vuln::key(&ok), Ok(backend::vuln::Found::default()));
+        app.check_vulns(std::slice::from_ref(&ok));
+        assert_eq!(app.vulns[&backend::vuln::key(&ok)], Ok(backend::vuln::Found::default()), "kept");
+    }
+
+    /// Every package gets an answer, also when the lookup gave fewer (or
+    /// none, after a panic): none stays at "checking…" forever.
+    #[test]
+    fn every_vuln_lookup_answers() {
+        let pkgs = [
+            Package::new(Source::Repo, "extra", "vim", "1", "", true),
+            Package::new(Source::Repo, "extra", "git", "2", "", true),
+        ];
+        let answers = vuln_answers(&pkgs, vec![Ok(backend::vuln::Found::default())]);
+        assert_eq!(answers.len(), 2);
+        assert_eq!(answers[0], (backend::vuln::key(&pkgs[0]), Ok(backend::vuln::Found::default())));
+        assert!(backend::vuln::failed(&answers[1].1), "{answers:?}");
+        assert!(vuln_answers(&pkgs, Vec::new()).iter().all(|(_, a)| backend::vuln::failed(a)));
+    }
 
     #[test]
     fn toggling_sources() {
