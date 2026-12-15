@@ -600,10 +600,8 @@ impl App {
         }
         let (b, tx) = (self.backends.clone(), self.tx.clone());
         thread::spawn(move || {
-            let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                backend::within(None, || backend::vuln::check(&b, &todo)).0
-            }));
-            let _ = tx.send(Msg::Vulns(vuln_answers(&todo, found.unwrap_or_default())));
+            let found = backend::within(None, || backend::vuln::check(&b, &todo)).0;
+            let _ = tx.send(Msg::Vulns(vuln_answers(&todo, found)));
         });
     }
 
@@ -899,7 +897,9 @@ impl App {
         let (b, tx, job) = (self.backends.clone(), self.tx.clone(), Job::new(&self.deps_seq));
         self.preparing = true;
         thread::spawn(move || {
-            let (cmds, errors) = backend::within(Some(job), || build(&b));
+            let (cmds, errors) = backend::within(Some(job), || Some(build(&b)));
+            // None: building them panicked, and `errors` says why.
+            let cmds = cmds.unwrap_or_else(|| Err(errors.join("; ")));
             let _ = tx.send(Msg::Cmds { seq, cmds, errors });
         });
     }
@@ -1410,6 +1410,14 @@ fn main() -> io::Result<()> {
             std::process::exit(1);
         }
     };
+    // Background work turns a panic into an error message (`backend::within`):
+    // only a panic on this thread takes the terminal down and prints it.
+    let restore_and_print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if thread::current().name() == Some("main") {
+            restore_and_print(info);
+        }
+    }));
     let result = run(&mut terminal, backends, args.join(" "), !ask);
     backend::shutdown();
     ratatui::restore();
