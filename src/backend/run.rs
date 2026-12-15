@@ -13,6 +13,8 @@ use std::ffi::OsStr;
 use std::io::Read;
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -255,6 +257,10 @@ where
     command.args(args).env("LC_ALL", "C").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     #[cfg(unix)]
     command.process_group(0);
+    // CREATE_NO_WINDOW: a hidden console of its own, so tools like npm
+    // can't retitle (or otherwise change) the console the app draws in.
+    #[cfg(windows)]
+    command.creation_flags(0x0800_0000);
     let spawned = command.spawn();
     let mut child = match spawned {
         Ok(c) => c,
@@ -292,7 +298,15 @@ where
         // Many tools exit non-zero for "no results"; only treat it as an
         // error when nothing came out and stderr says something real.
         Some(s) if !s.success() && stdout.trim().is_empty() => {
-            if let Some(line) = stderr.lines().map(str::trim).find(|l| !l.is_empty()) {
+            let mut lines = stderr.lines().map(str::trim).filter(|l| !l.is_empty());
+            let line = match lines.next() {
+                // A Python traceback (pipx, pip) names the error on its last line.
+                Some(first) if first.starts_with("Traceback (most recent call last)") => {
+                    lines.next_back().or(Some(first))
+                }
+                first => first,
+            };
+            if let Some(line) = line {
                 let lower = line.to_lowercase();
                 if !NOT_ERRORS.iter().any(|n| lower.contains(n)) {
                     report(format!("{cmd}: {}", shorten(line, 100)));
@@ -321,6 +335,14 @@ mod tests {
     fn reports_real_failures() {
         let (_, errors) = within(None, || output("sh", ["-c", "echo 'error: database locked' >&2; exit 1"]));
         assert_eq!(errors, vec!["sh: error: database locked".to_string()]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reports_the_error_of_a_python_traceback() {
+        let script = "printf 'Traceback (most recent call last):\\n  File \"x.py\"\\nPermissionError: denied\\n' >&2; exit 1";
+        let (_, errors) = within(None, || output("sh", ["-c", script]));
+        assert_eq!(errors, vec!["sh: PermissionError: denied".to_string()]);
     }
 
     #[cfg(unix)]

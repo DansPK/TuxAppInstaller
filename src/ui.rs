@@ -10,9 +10,24 @@ use ratatui::widgets::{
 use ratatui::Frame;
 use std::collections::HashMap;
 
-// Plain ANSI colors so the app follows the terminal's own theme.
-const ACCENT: Color = Color::Blue;
+// Plain ANSI colors so the app follows the terminal's own theme. Windows
+// consoles draw plain blue too dark to read on their dark backgrounds.
+const ACCENT: Color = if cfg!(windows) { Color::LightBlue } else { Color::Blue };
 const MUTED: Color = Color::DarkGray;
+/// The selection bar. Text on it uses [`ON_BAR`] instead of [`MUTED`],
+/// which is the same color and would vanish.
+const BAR: Color = Color::DarkGray;
+const ON_BAR: Color = Color::Gray;
+
+/// Rounded corners, except in the classic Windows console, whose fonts
+/// don't have them (Windows Terminal sets WT_SESSION).
+fn border_type() -> BorderType {
+    if cfg!(windows) && std::env::var_os("WT_SESSION").is_none() {
+        BorderType::Plain
+    } else {
+        BorderType::Rounded
+    }
+}
 
 fn source_color(s: Source) -> Color {
     match s {
@@ -41,7 +56,7 @@ fn safe(mut line: Line) -> Line {
 
 fn panel(title: String, focused: bool) -> Block<'static> {
     Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(border_type())
         .border_style(Style::new().fg(if focused { ACCENT } else { MUTED }))
         .title(Span::styled(format!(" {title} "), Style::new().bold()))
 }
@@ -105,6 +120,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let pm = match (b.native, &b.brew) {
         (Some(n), _) => n.name(),
         (None, Some(_)) => "brew",
+        (None, None) if b.choco => "choco",
         (None, None) => "no system package manager",
     };
     let flt = &app.filter;
@@ -245,8 +261,13 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     let items: Vec<ListItem> = app
         .visible
         .iter()
-        .map(|&i| {
+        .enumerate()
+        .map(|(row, &i)| {
             let p = &app.results[i];
+            let on_bar = app.list_state.selected() == Some(row);
+            let muted = Style::new().fg(if on_bar { ON_BAR } else { MUTED });
+            // Some consoles draw DIM text in the bar's color too.
+            let dim = if on_bar { Style::new() } else { Style::new().add_modifier(Modifier::DIM) };
             // Fixed vulnerabilities: a newer version (or this update) fixes them.
             let fixes = match app.vulns.get(&vuln::key(p)) {
                 Some(Ok(f)) => f.fixed,
@@ -267,8 +288,8 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
                 .into_iter()
                 .chain(match &p.new_version {
                     Some(new) => vec![
-                        Span::styled(p.version.clone(), Style::new().fg(MUTED)),
-                        Span::styled(" → ", Style::new().fg(MUTED)),
+                        Span::styled(p.version.clone(), muted),
+                        Span::styled(" → ", muted),
                         Span::styled(new.clone(), Style::new().fg(Color::Green)),
                         Span::styled(
                             match fixes {
@@ -279,19 +300,14 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
                             Style::new().fg(Color::Yellow),
                         ),
                     ],
-                    None => {
-                        vec![Span::styled(p.description.clone(), Style::new().add_modifier(Modifier::DIM))]
-                    }
+                    None => vec![Span::styled(p.description.clone(), dim)],
                 })
                 .collect::<Vec<_>>(),
             )))
         })
         .collect();
 
-    let list = List::new(items)
-        .block(block)
-        .highlight_symbol("› ")
-        .highlight_style(Style::new().bg(Color::DarkGray));
+    let list = List::new(items).block(block).highlight_symbol("› ").highlight_style(Style::new().bg(BAR));
     f.render_stateful_widget(list, area, &mut app.list_state);
     let rows = app.visible.len();
     scrollbar(f, area, rows, app.list_state.selected().unwrap_or(0), area.height.saturating_sub(2) as usize);
@@ -748,7 +764,7 @@ fn confirm_lines(c: &Confirm, app: &App, max: usize) -> Vec<Line<'static>> {
 fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
     let (verb, color) = verb_color(c.kind);
     let block = Block::bordered()
-        .border_type(BorderType::Rounded)
+        .border_type(border_type())
         .border_style(Style::new().fg(color))
         .padding(ratatui::widgets::Padding::horizontal(1))
         .title(Span::styled(format!(" {verb} "), Style::new().fg(color).bold()));
@@ -791,8 +807,13 @@ fn draw_filters(f: &mut Frame, app: &App, cursor: usize) {
                 FilterRow::AppsOnly => ("Apps only", check(flt.apps_only).trim_end().to_string()),
                 FilterRow::Category => ("Category", format!("‹ {} ›", flt.category.unwrap_or("any"))),
             };
-            let style = if i == cursor { Style::new().bg(Color::DarkGray) } else { Style::new() };
-            Line::from(vec![Span::styled(format!("{label:<11}"), muted), Span::raw(value)]).style(style)
+            let (style, label_color) =
+                if i == cursor { (Style::new().bg(BAR), ON_BAR) } else { (Style::new(), MUTED) };
+            Line::from(vec![
+                Span::styled(format!("{label:<11}"), Style::new().fg(label_color)),
+                Span::raw(value),
+            ])
+            .style(style)
         })
         .collect();
     lines.push(Line::default());
