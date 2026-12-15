@@ -7,6 +7,8 @@
 //! there is killed when its [`Job`] is cancelled.
 
 use std::cell::RefCell;
+#[cfg(windows)]
+use std::ffi::c_void;
 use std::ffi::OsStr;
 use std::io::Read;
 #[cfg(unix)]
@@ -36,6 +38,16 @@ const NOT_ERRORS: &[&str] = &[
     "could not find owner package",
 ];
 
+/// What [`kill_tree`] needs to stop a command and everything it started.
+/// On Unix: the command's process group id (each command gets its own
+/// group, whose id is the command's pid).
+#[cfg(unix)]
+type Group = u32;
+/// On Windows: the command's pid, and the job object every process it
+/// starts belongs to (0 when there is none).
+#[cfg(windows)]
+type Group = (u32, usize);
+
 #[cfg(unix)]
 extern "C" {
     /// libc `kill(2)`; a negative pid signals the whole process group.
@@ -44,11 +56,14 @@ extern "C" {
 #[cfg(unix)]
 const SIGKILL: i32 = 9;
 
-/// Kill a command and everything it started (no-op if it is already gone).
-/// On Unix each command runs in its own process group, whose id is the
-/// command's pid.
 #[cfg(unix)]
-fn kill_tree(pgid: u32) {
+fn group_of(child: &Child) -> Group {
+    child.id()
+}
+
+/// Kill a command and everything it started (no-op if it is already gone).
+#[cfg(unix)]
+fn kill_tree(pgid: Group) {
     if let Ok(pid) = i32::try_from(pgid) {
         // SAFETY: plain syscall with integer arguments; pid > 0 so -pid
         // targets exactly the group we created for this command.
@@ -58,12 +73,50 @@ fn kill_tree(pgid: u32) {
     }
 }
 
-/// Kill a command and everything it started (no-op if it is already gone).
-/// Windows has no process groups to signal: `taskkill /T` walks the tree
-/// (`npm.cmd` runs node under cmd.exe, choco runs installers), so a
-/// grandchild doesn't keep our output pipes open after a cancel.
+#[cfg(unix)]
+fn release(_: Group) {}
+
 #[cfg(windows)]
-fn kill_tree(pid: u32) {
+extern "system" {
+    fn CreateJobObjectW(attrs: *const c_void, name: *const u16) -> *mut c_void;
+    fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
+    fn TerminateJobObject(job: *mut c_void, exit_code: u32) -> i32;
+    fn CloseHandle(handle: *mut c_void) -> i32;
+}
+
+/// Put the command in a job object of its own. Every process it starts
+/// joins the job too, also when its parent is already gone (which
+/// `taskkill /T` can't find), so a kill reaches all of them.
+/// shortcut: a process the command starts in the microseconds before it
+/// joins the job is left out; spawn it suspended (CreateProcessW) if that shows up.
+#[cfg(windows)]
+fn group_of(child: &Child) -> Group {
+    use std::os::windows::io::AsRawHandle;
+    // SAFETY: plain Win32 calls; the child's handle is valid while `child` lives.
+    unsafe {
+        let job = CreateJobObjectW(std::ptr::null(), std::ptr::null());
+        if job.is_null() {
+            return (child.id(), 0);
+        }
+        if AssignProcessToJobObject(job, child.as_raw_handle()) == 0 {
+            CloseHandle(job);
+            return (child.id(), 0);
+        }
+        (child.id(), job as usize)
+    }
+}
+
+/// Kill a command and everything it started (no-op if it is already gone).
+/// Without a job object, `taskkill /T` walks the tree (`npm.cmd` runs node
+/// under cmd.exe, choco runs installers).
+#[cfg(windows)]
+fn kill_tree((pid, job): Group) {
+    if job != 0 {
+        // SAFETY: the handle stays open until `release`, which runs only
+        // after the command is no longer tracked.
+        unsafe { TerminateJobObject(job as *mut c_void, 1) };
+        return;
+    }
     let _ = Command::new("taskkill")
         .args(["/T", "/F", "/PID", &pid.to_string()])
         .stdin(Stdio::null())
@@ -72,25 +125,34 @@ fn kill_tree(pid: u32) {
         .status();
 }
 
+#[cfg(windows)]
+fn release((_, job): Group) {
+    if job != 0 {
+        // SAFETY: closed once, after the command stopped being tracked.
+        unsafe { CloseHandle(job as *mut c_void) };
+    }
+}
+
 /// Set when the app quits: nothing new starts and running commands stop.
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
-/// Pids (process groups on Unix) of the commands currently running.
-static RUNNING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+/// The commands currently running.
+static RUNNING: Mutex<Vec<Group>> = Mutex::new(Vec::new());
 
 /// Stop every command still running (called when the app quits), so no
 /// package manager is left running in the background.
 pub fn shutdown() {
     SHUTDOWN.store(true, Ordering::SeqCst);
-    let groups = std::mem::take(&mut *RUNNING.lock().unwrap_or_else(|e| e.into_inner()));
-    groups.into_iter().for_each(kill_tree);
+    // Killed under the lock: a command's thread releases its group only
+    // after untracking it, so none of these is released yet.
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).drain(..).for_each(kill_tree);
 }
 
-fn track(pid: u32, add: bool) {
+fn track(group: Group, add: bool) {
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     if add {
-        running.push(pid);
+        running.push(group);
     } else {
-        running.retain(|&p| p != pid);
+        running.retain(|&g| g != group);
     }
 }
 
@@ -123,10 +185,17 @@ thread_local! {
 }
 
 /// Run `f` as part of `job` and return its result together with the
-/// errors reported by the commands it ran.
-pub fn within<T>(job: Option<Job>, f: impl FnOnce() -> T) -> (T, Vec<String>) {
+/// errors reported by the commands it ran. A panic in `f` (a bug, e.g. on
+/// output we didn't expect) becomes an error and an empty result, so the
+/// app keeps going and nothing waits forever for the answer.
+pub fn within<T: Default>(job: Option<Job>, f: impl FnOnce() -> T) -> (T, Vec<String>) {
     CTX.with(|c| *c.borrow_mut() = Ctx { job, errors: Vec::new() });
-    let value = f();
+    let value = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|e| {
+        let msg =
+            e.downcast_ref::<&str>().map(|s| s.to_string()).or_else(|| e.downcast_ref::<String>().cloned());
+        report(format!("internal error: {}", msg.unwrap_or_default()));
+        T::default()
+    });
     let errors = CTX.with(|c| std::mem::take(&mut *c.borrow_mut()).errors);
     (value, errors)
 }
@@ -156,8 +225,8 @@ fn read_all(pipe: Option<impl Read + Send + 'static>) -> thread::JoinHandle<Vec<
 }
 
 /// Kill the command and anything it started.
-fn kill_group(child: &mut Child) {
-    kill_tree(child.id());
+fn kill_group(child: &mut Child, group: Group) {
+    kill_tree(group);
     let _ = child.kill();
     let _ = child.wait();
 }
@@ -194,7 +263,8 @@ where
             return String::new();
         }
     };
-    track(child.id(), true);
+    let group = group_of(&child);
+    track(group, true);
     let out = read_all(child.stdout.take());
     let err = read_all(child.stderr.take());
 
@@ -206,12 +276,13 @@ where
             Err(_) => break None,
         }
         if cancelled() || start.elapsed() > TIMEOUT {
-            kill_group(&mut child);
+            kill_group(&mut child, group);
             break None;
         }
         thread::sleep(Duration::from_millis(10));
     };
-    track(child.id(), false);
+    track(group, false);
+    release(group);
 
     let stdout = super::strip_controls(&String::from_utf8_lossy(&out.join().unwrap_or_default()), true);
     let stderr = super::strip_controls(&String::from_utf8_lossy(&err.join().unwrap_or_default()), true);
@@ -263,6 +334,15 @@ mod tests {
     }
 
     #[test]
+    fn a_panic_becomes_an_error() {
+        let (out, errors) = within(None, || -> Vec<String> { panic!("bad row") });
+        assert!(out.is_empty());
+        assert_eq!(errors, vec!["internal error: bad row".to_string()]);
+        let (_, errors) = within(None, || -> String { panic!("{} not found", "vim") });
+        assert_eq!(errors, vec!["internal error: vim not found".to_string()]);
+    }
+
+    #[test]
     fn missing_command_is_reported() {
         let (out, errors) = within(None, || output("no-such-command-zzqqxx", ["x"]));
         assert!(out.is_empty());
@@ -309,6 +389,25 @@ mod tests {
         // cmd starts ping as a child: the whole tree must go, or the pipe stays open.
         let (_, errors) = within(Some(job), || output("cmd", ["/C", "ping -n 30 127.0.0.1"]));
         assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(errors.is_empty(), "cancelling is not an error");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_cancel_kills_an_orphaned_grandchild() {
+        // The middle cmd starts a ping and exits at once, so the ping has no
+        // living parent: `taskkill /T` can't find it, and it holds our pipes.
+        let counter = Arc::new(AtomicU64::new(0));
+        let job = Job::new(&counter);
+        let c = counter.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1500));
+            c.fetch_add(1, Ordering::SeqCst);
+        });
+        let start = Instant::now();
+        let line = "start /b cmd /C start /b ping -n 30 127.0.0.1 & ping -n 30 127.0.0.1";
+        let (_, errors) = within(Some(job), || output("cmd", ["/C", line]));
+        assert!(start.elapsed() < Duration::from_secs(10), "took {:?}", start.elapsed());
         assert!(errors.is_empty(), "cancelling is not an error");
     }
 
