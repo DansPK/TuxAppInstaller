@@ -12,6 +12,8 @@ mod choco;
 mod dnf;
 mod flatpak;
 mod json;
+#[cfg(test)]
+pub(crate) use json::Json;
 mod npm;
 mod pacman;
 mod pip;
@@ -395,21 +397,54 @@ fn windows_name(ver: &str) -> String {
     }
 }
 
-fn strip_ansi(s: &str) -> String {
+/// One line of outside text (from package managers, registries, the
+/// network) that can't control the terminal: see [`strip_controls`].
+/// Newlines and tabs become spaces.
+pub fn clean(s: &str) -> String {
+    strip_controls(s, false)
+}
+
+/// `s` without anything a terminal would act on: escape sequences (CSI,
+/// OSC, DCS, … in their ESC and one-character C1 forms) as a whole, and
+/// every other C0 / C1 control and DEL. Newlines and tabs stay when
+/// `keep_lines` (command output, parsed line by line).
+pub(crate) fn strip_controls(s: &str, keep_lines: bool) -> String {
     let mut out = String::with_capacity(s.len());
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            if chars.peek() == Some(&'[') {
+        let c = match (c, chars.peek()) {
+            // ESC [ is the 7-bit form of CSI (U+009B), ESC ] of OSC (U+009D)…
+            ('\x1b', Some(&n @ '@'..='_')) => {
                 chars.next();
-                for c in chars.by_ref() {
-                    if c.is_ascii_alphabetic() {
-                        break;
-                    }
+                char::from_u32(n as u32 + 0x40).unwrap_or('\u{80}')
+            }
+            // Other escapes: ESC, intermediates, one final character (ESC ( B).
+            ('\x1b', _) => {
+                while chars.next_if(|n| (' '..='/').contains(n)).is_some() {}
+                chars.next_if(|n| ('0'..='~').contains(n));
+                continue;
+            }
+            _ => c,
+        };
+        match c {
+            '\n' | '\t' if keep_lines => out.push(c),
+            '\n' | '\t' => out.push(' '),
+            // CSI: parameters and intermediates, then one final character.
+            '\u{9b}' => {
+                while chars.next_if(|n| (' '..='?').contains(n)).is_some() {}
+                chars.next_if(|n| ('@'..='~').contains(n));
+            }
+            // DCS, SOS, OSC, PM, APC: a string up to BEL or ST (or the end of the line).
+            '\u{90}' | '\u{98}' | '\u{9d}' | '\u{9e}' | '\u{9f}' => {
+                while chars.next_if(|n| !matches!(n, '\x07' | '\x1b' | '\u{9c}' | '\n')).is_some() {}
+                if chars.next_if_eq(&'\x1b').is_some() {
+                    chars.next_if_eq(&'\\');
+                } else {
+                    chars.next_if(|n| matches!(n, '\x07' | '\u{9c}'));
                 }
             }
-        } else {
-            out.push(c);
+            c if c.is_control() => {}
+            c => out.push(c),
         }
     }
     out
@@ -915,6 +950,29 @@ pub fn full_update_cmds(b: &Backends) -> Cmds {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clean_drops_terminal_controls() {
+        let cases = [
+            ("a\u{1b}[1;31mred\u{1b}[0m", "ared"),
+            // OSC 52 (write the clipboard), ended by BEL or by ST.
+            ("x\u{1b}]52;c;cm0gLXJmIH4K\u{7}y", "xy"),
+            ("x\u{1b}]0;title\u{1b}\\y", "xy"),
+            // The one-character C1 forms of CSI, OSC and ST.
+            ("\u{9b}31mz", "z"),
+            ("\u{9d}0;title\u{9c}z", "z"),
+            ("\u{1b}Pq#0;2\u{1b}\\ok", "ok"),
+            ("a\u{1b}(Bb\u{1b}7c\u{1b}cd\u{1b}", "abcd"),
+            ("a\u{7}b\u{8}c\rd\u{7f}e\0f\u{85}g", "abcdefg"),
+            ("line1\nline2\ttab", "line1 line2 tab"),
+            ("café ✓ 日本 [1] ~", "café ✓ 日本 [1] ~"),
+        ];
+        for (dirty, want) in cases {
+            assert_eq!(clean(dirty), want, "{dirty:?}");
+        }
+        // Command output keeps its lines; an unterminated OSC ends with its line.
+        assert_eq!(strip_controls("a\tb\r\n\u{1b}]0;x\nc \u{1b}[32mok\u{1b}[0m", true), "a\tb\n\nc ok");
+    }
 
     fn pkg(source: Source, name: &str) -> Package {
         Package::new(source, "r", name, "1", "", false)
