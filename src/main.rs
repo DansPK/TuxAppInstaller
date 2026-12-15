@@ -213,8 +213,10 @@ pub struct App {
     reselect: Option<(String, usize)>,
     /// Number of available updates from the last check.
     pub update_count: Option<usize>,
-    /// Query and results of each view while it is not shown.
-    saved: [(String, Vec<Package>); 3],
+    /// Query and results of each view while it is not shown, and whether
+    /// they must be loaded again when it is (left while loading, or an
+    /// install / remove / update ran since).
+    saved: [(String, Vec<Package>, bool); 3],
     /// Answer yes/no prompts of the package manager automatically.
     pub auto_yes: bool,
     /// Ways the system accepts unsigned / unchecked packages (empty = fine).
@@ -709,11 +711,14 @@ impl App {
         let slot = &mut self.saved[self.view.index()];
         slot.0 = std::mem::take(&mut self.query);
         slot.1 = std::mem::take(&mut self.results);
-        let (q, r) = std::mem::take(&mut self.saved[next.index()]);
+        // Its work is cancelled below, so it's loaded again when shown.
+        slot.2 = self.loading || self.query_dirty.is_some();
+        let (q, r, stale) = std::mem::take(&mut self.saved[next.index()]);
         self.query = q;
         self.results = r;
         self.view = next;
 
+        // One generation for the list on screen: hidden tabs don't keep working.
         self.bump_gen(); // cancel anything still in flight
         self.cursor = self.query.chars().count();
         self.loading = false;
@@ -722,10 +727,11 @@ impl App {
         self.refilter();
         match self.view {
             View::Installed => self.load_installed(),
-            View::Updates if self.results.is_empty() => self.load_updates(),
+            View::Updates if self.results.is_empty() || stale => self.load_updates(),
             // The category may have changed in another tab.
             View::Search
-                if self.query.trim() != self.last_searched
+                if stale
+                    || self.query.trim() != self.last_searched
                     || self.filter.category.filter(|_| self.query.trim().is_empty()) != self.browsed =>
             {
                 self.query_dirty = Some(Instant::now())
@@ -742,15 +748,13 @@ impl App {
     }
 
     pub fn is_marked(&self, p: &Package) -> bool {
-        let key = p.key();
-        self.marked.iter().any(|m| m.key() == key)
+        self.marked.iter().any(|m| m.same_app(p))
     }
 
     fn toggle_mark(&mut self) {
         let Some(p) = self.selected().cloned() else { return };
-        let key = p.key();
         if self.is_marked(&p) {
-            self.marked.retain(|m| m.key() != key);
+            self.marked.retain(|m| !m.same_app(&p));
         } else {
             self.marked.push(p);
         }
@@ -807,20 +811,20 @@ impl App {
         });
     }
 
-    /// Update the marked apps from the Updates tab, or the selected one.
+    /// Update the marked apps of the Updates list, or the selected one when
+    /// none of them is in it (marks made in other tabs are skipped).
     fn prepare_update(&mut self) {
         if self.view != View::Updates {
             return self.set_status("Open the Updates tab to pick updates (U updates everything)", false);
         }
-        let pkgs: Vec<Package> = if self.marked.is_empty() {
-            self.selected().cloned().into_iter().collect()
-        } else {
-            self.results.iter().filter(|p| self.is_marked(p)).cloned().collect()
-        };
+        let mut pkgs: Vec<Package> = self.results.iter().filter(|p| self.is_marked(p)).cloned().collect();
+        let skipped = self.marked.len().saturating_sub(pkgs.len());
+        if pkgs.is_empty() {
+            pkgs.extend(self.selected().cloned());
+        }
         if pkgs.is_empty() {
             return self.set_status("Nothing to update", false);
         }
-        let skipped = if self.marked.is_empty() { 0 } else { self.marked.len() - pkgs.len() };
         let (cmds, note) = backend::update_cmds(&self.backends, &pkgs);
         self.ask(Confirm {
             kind: ActionKind::Update,
@@ -925,14 +929,13 @@ impl App {
         };
         if ok {
             self.set_status(format!("{verb} {what}"), false);
-            let done: HashSet<String> = c.pkgs.iter().map(Package::key).collect();
-            self.marked.retain(|m| !done.contains(&m.key()));
+            self.marked.retain(|m| !c.pkgs.iter().any(|p| p.same_app(m)));
         } else {
             self.set_status(format!("Something went wrong ({what})"), true);
         }
         self.details.clear();
         for slot in &mut self.saved {
-            slot.1.clear();
+            slot.2 = true;
         }
         self.update_count = None;
         self.spawn_update_count();
@@ -1351,6 +1354,94 @@ mod tests {
         f.toggle_source(Source::Aur, 3);
         f.toggle_source(Source::Aur, 3);
         assert!(f.sources.is_empty(), "none = all");
+    }
+
+    /// Pacman with the AUR: two search sources.
+    fn test_app(query: &str) -> App {
+        let mut b = backend::test_backends(backend::Native::Pacman);
+        (b.flatpak, b.snap) = (false, false);
+        App::new(b, query.into(), true)
+    }
+
+    fn done(kind: ActionKind) -> Confirm {
+        Confirm {
+            kind,
+            pkgs: vec![],
+            skipped: 0,
+            cmds: vec![],
+            note: None,
+            auto: true,
+            deps: None,
+            optional: false,
+        }
+    }
+
+    #[test]
+    fn search_tab_reloads_after_an_action_in_another_tab() {
+        let mut app = test_app("firefox");
+        app.results = vec![Package::new(Source::Repo, "extra", "firefox", "1", "", false)];
+        app.loading = false;
+        app.refilter();
+        app.switch_view(1); // Installed
+        app.after_run(&done(ActionKind::Remove), true);
+        app.switch_view(-1); // back to Search
+        assert_eq!(app.query, "firefox");
+        assert!(app.query_dirty.is_some(), "the search runs again, for fresh installed marks");
+    }
+
+    #[test]
+    fn search_cancelled_by_a_tab_switch_runs_again() {
+        let mut app = test_app("firefox");
+        assert!(app.loading && app.searching == 2, "repo + aur still searching");
+        app.switch_view(1);
+        app.switch_view(-1);
+        assert!(app.query_dirty.is_some(), "the cancelled search runs again");
+        // Left again before it ran: still due when shown.
+        app.switch_view(1);
+        app.switch_view(-1);
+        assert!(app.query_dirty.is_some());
+    }
+
+    #[test]
+    fn updates_cancelled_by_a_tab_switch_are_checked_again() {
+        let mut app = test_app("");
+        app.switch_view(-1); // Updates: starts the repo and AUR checks
+        assert!(app.view == View::Updates && app.searching == 2);
+        let gen = app.gen;
+        let yay = Package::update(Source::Aur, "aur", "yay", "1", "2");
+        let partial = Msg::Partial { gen, source: Source::Aur, pkgs: vec![yay], errors: vec![] };
+        app.tx.send(partial).unwrap();
+        while app.results.is_empty() {
+            app.tick();
+        }
+        let still_loading = app.loading;
+        app.switch_view(1); // Search
+        app.switch_view(-1); // Updates again
+        assert!(!still_loading || app.loading, "the cancelled repo check runs again");
+    }
+
+    #[test]
+    fn update_with_marks_from_other_tabs() {
+        let mut app = test_app("");
+        // Marked in Search: pacman calls the repo "extra" there and "local" in Updates.
+        app.marked.push(Package::new(Source::Repo, "extra", "gimp", "1", "", false));
+        app.view = View::Updates;
+        app.results = vec![
+            Package::update(Source::Repo, "local", "vim", "1", "2"),
+            Package::update(Source::Repo, "local", "gimp", "1", "2"),
+        ];
+        app.refilter();
+        assert!(app.is_marked(&app.results[1]), "the mark shows in every tab");
+        app.prepare(ActionKind::Update);
+        let c = app.confirm.take().expect("the marked gimp");
+        assert_eq!((c.pkgs[0].name.as_str(), c.pkgs.len(), c.skipped), ("gimp", 1, 0));
+
+        // No marked app in the list: the selected one, the marks are skipped.
+        app.results.pop();
+        app.refilter();
+        app.prepare(ActionKind::Update);
+        let c = app.confirm.take().unwrap_or_else(|| panic!("{:?}", app.status.as_ref().map(|s| &s.text)));
+        assert_eq!((c.pkgs[0].name.as_str(), c.pkgs.len(), c.skipped), ("vim", 1, 1));
     }
 
     #[test]

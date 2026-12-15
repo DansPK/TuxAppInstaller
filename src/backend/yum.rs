@@ -2,7 +2,8 @@
 
 use super::*;
 
-fn rpm_installed() -> HashSet<String> {
+/// Every installed package name, dependencies too (category browse marks these).
+pub fn installed_names() -> HashSet<String> {
     lines_set(&output("rpm", ["-qa", "--qf", "%{NAME}\n"]))
 }
 
@@ -14,7 +15,7 @@ fn strip_arch(s: &str) -> &str {
 /// `yum search` output: "name.arch : summary" (plus "=== ... ===" headers).
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
     let args = ["-q", "search"].into_iter().chain(q.split_whitespace());
-    parse_search(&output("yum", args), &rpm_installed())
+    parse_search(&output("yum", args), &installed_names())
 }
 
 fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {

@@ -6,7 +6,8 @@ use super::*;
 /// (summary comes last, so a '|' inside it is harmless).
 const QF: &str = "%{name}|%{evr}|%{summary}\n";
 
-fn rpm_installed() -> HashSet<String> {
+/// Every installed package name, dependencies too (category browse marks these).
+pub fn installed_names() -> HashSet<String> {
     lines_set(&output("rpm", ["-qa", "--qf", "%{NAME}\n"]))
 }
 
@@ -29,7 +30,7 @@ fn parse_qf(out: &str, installed: impl Fn(&str) -> bool) -> Vec<Package> {
 
 /// Matches package names containing every word, e.g. "*neo*vim*".
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    let installed = rpm_installed();
+    let installed = installed_names();
     let pattern = format!("*{}*", q.to_lowercase().split_whitespace().collect::<Vec<_>>().join("*"));
     let out = output("dnf", ["repoquery", "-q", "--qf", QF, &pattern]);
     parse_qf(&out, |n| installed.contains(n))

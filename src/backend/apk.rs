@@ -11,14 +11,15 @@ pub(crate) fn split_pkgver(s: &str) -> (String, String) {
     }
 }
 
-fn installed_set() -> HashSet<String> {
+/// Every installed package name, dependencies too (category browse marks these).
+pub fn installed_names() -> HashSet<String> {
     lines_set(&output("apk", ["info"]))
 }
 
 /// `apk search -v`: "neovim-0.12.2-r1 - Vim-fork focused on ..."
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
     let args = ["search", "-v"].into_iter().chain(q.split_whitespace());
-    parse_search(&output("apk", args), &installed_set())
+    parse_search(&output("apk", args), &installed_names())
 }
 
 fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {
