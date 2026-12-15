@@ -96,7 +96,10 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         };
         spans.push(Span::styled(format!(" {label} "), style));
     }
-    f.render_widget(Line::from(spans), area);
+    let tabs = Line::from(spans);
+    // The right side never covers the tabs: one blank column between them.
+    let room = (area.width as usize).saturating_sub(tabs.width() + 1);
+    f.render_widget(tabs, area);
 
     let b = &app.backends;
     let pm = match (b.native, &b.brew) {
@@ -104,26 +107,56 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
         (None, Some(_)) => "brew",
         (None, None) => "no system package manager",
     };
-    let (on, off) = (Style::new().fg(ACCENT).bold(), Style::new().fg(MUTED));
     let flt = &app.filter;
-    let mut right = vec![
-        Span::styled(format!("{} · {pm}   ", b.distro), off),
-        Span::styled("all", if flt.sources.is_empty() { on } else { off }),
-    ];
-    for s in app.sources() {
-        right.push(Span::styled(" · ", off));
-        right.push(Span::styled(s.label(), if flt.sources.contains(&s) { on } else { off }));
-    }
+    let sources: Vec<(&str, bool)> = std::iter::once(("all", flt.sources.is_empty()))
+        .chain(app.sources().into_iter().map(|s| (s.label(), flt.sources.contains(&s))))
+        .collect();
     let installed = match flt.installed.filter(|_| app.view == View::Search) {
         Some(true) => Some("installed"),
         Some(false) => Some("not installed"),
         None => None,
     };
-    for extra in [installed, flt.apps_only.then_some("apps only"), flt.category].into_iter().flatten() {
-        right.push(Span::styled(format!("  {extra}"), on));
+    let extras: Vec<&str> =
+        [installed, flt.apps_only.then_some("apps only"), flt.category].into_iter().flatten().collect();
+    let right = header_right(&b.distro, pm, &sources, &extras, room);
+    f.render_widget(safe(right).alignment(Alignment::Right), area);
+}
+
+/// The right side of the top bar: the distro, the package manager, the
+/// sources (selected ones highlighted) and the other active filters, made to
+/// fit in `room` columns by leaving out, in turn, the distro, the package
+/// manager, the sources that aren't selected, the selected ones, then the
+/// other filters from the first (the category comes last).
+fn header_right<'a>(
+    distro: &str,
+    pm: &str,
+    sources: &[(&'a str, bool)],
+    extras: &[&str],
+    room: usize,
+) -> Line<'a> {
+    let (on, off) = (Style::new().fg(ACCENT).bold(), Style::new().fg(MUTED));
+    for level in 0..5 + extras.len() {
+        let mut spans = match level {
+            0 => vec![Span::styled(format!("{distro} · {pm}   "), off)],
+            1 => vec![Span::styled(format!("{pm}   "), off)],
+            _ => Vec::new(),
+        };
+        let shown = sources.iter().filter(|(_, selected)| level < 3 || (level == 3 && *selected));
+        for (i, &(label, selected)) in shown.enumerate() {
+            if i > 0 {
+                spans.push(Span::styled(" · ", off));
+            }
+            spans.push(Span::styled(label, if selected { on } else { off }));
+        }
+        let extras = &extras[level.saturating_sub(4)..];
+        spans.extend(extras.iter().map(|e| Span::styled(format!("  {e}"), on)));
+        spans.push(Span::raw(" "));
+        let line = Line::from(spans);
+        if line.width() <= room {
+            return line;
+        }
     }
-    right.push(Span::raw(" "));
-    f.render_widget(safe(Line::from(right)).alignment(Alignment::Right), area);
+    Line::default()
 }
 
 fn draw_search(f: &mut Frame, area: Rect, app: &App) {
@@ -860,6 +893,40 @@ mod tests {
 
     fn text(lines: &[Line]) -> Vec<String> {
         lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+    }
+
+    #[test]
+    fn header_right_side_gives_way() {
+        let sources = [("all", false), ("repo", true), ("aur", false), ("flatpak", true), ("npm", false)];
+        let fit =
+            |extras: &[&str], room| text(&[header_right("Arch Linux", "pacman", &sources, extras, room)]);
+        // The tabs at 80 columns leave 34 (with "Updates (12)"), at 60 columns 14.
+        assert_eq!(fit(&[], 80), ["Arch Linux · pacman   all · repo · aur · flatpak · npm "]);
+        assert_eq!(fit(&[], 45), ["pacman   all · repo · aur · flatpak · npm "]);
+        assert_eq!(fit(&[], 34), ["all · repo · aur · flatpak · npm "]);
+        assert_eq!(fit(&["Games"], 34), ["repo · flatpak  Games "]);
+        assert_eq!(fit(&["Games"], 14), ["  Games "]);
+        assert_eq!(fit(&["apps only", "Games"], 14), ["  Games "]);
+        assert_eq!(fit(&["apps only", "Games"], 1), [" "]);
+        assert_eq!(fit(&["apps only", "Games"], 0), [""]);
+    }
+
+    #[test]
+    fn header_never_covers_the_tabs() {
+        use ratatui::{backend::TestBackend, Terminal};
+        // Repo, AUR, Flatpak and Snap.
+        let mut b = crate::backend::test_backends(crate::backend::Native::Pacman);
+        b.distro = "Arch Linux".into();
+        let mut app = crate::App::new(b, String::new(), true);
+        app.update_count = Some(12);
+        app.filter.category = Some("Games");
+        for w in [60, 80, 120] {
+            let mut t = Terminal::new(TestBackend::new(w, 1)).unwrap();
+            t.draw(|f| draw_header(f, f.area(), &app)).unwrap();
+            let top: String = (0..w).map(|x| t.backend().buffer()[(x, 0)].symbol()).collect();
+            assert!(top.starts_with(" tuxappins   Search  Installed  Updates (12) "), "{w}: {top}");
+            assert!(top.trim_end().ends_with("Games"), "{w}: {top}");
+        }
     }
 
     #[test]

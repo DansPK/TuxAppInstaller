@@ -3,8 +3,8 @@
 use super::*;
 use std::collections::HashMap;
 
-/// Names of installed packages (dpkg status "ii").
-fn installed_set() -> HashSet<String> {
+/// Names of every installed package (dpkg status "ii"), dependencies too.
+pub fn installed_names() -> HashSet<String> {
     parse_status(&output("dpkg-query", ["-W", "-f=${db:Status-Abbrev}\t${Package}\n"]))
 }
 
@@ -19,7 +19,7 @@ fn parse_status(out: &str) -> HashSet<String> {
 
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
     let args = std::iter::once("search".to_string()).chain(q.split_whitespace().map(regex_escape));
-    parse_search(&output("apt-cache", args), &installed_set())
+    parse_search(&output("apt-cache", args), &installed_names())
 }
 
 /// `apt-cache search` output: "name - summary".

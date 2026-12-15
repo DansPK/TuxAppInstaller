@@ -27,6 +27,11 @@ fn parse_list(out: &str) -> HashMap<String, (String, String)> {
         .collect()
 }
 
+/// Every installed package name, dependencies too (category browse marks these).
+pub fn installed_names() -> HashSet<String> {
+    installed_map().into_keys().collect()
+}
+
 /// `xbps-query -Rs`: "[*] neovim-0.12.7_1   Fork of Vim ..." ([*] = installed)
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
     parse_search(&output("xbps-query", ["-Rs", q]))

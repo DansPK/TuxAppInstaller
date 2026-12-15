@@ -176,7 +176,9 @@ tuxappins --help
 ```
 
 Start typing to search. `✓` marks installed apps and `●` marks apps you've selected. A red
-`!` marks apps with a known vulnerability that a newer version fixes.
+`!` marks apps with a known vulnerability that a newer version fixes. In a narrow terminal
+the top bar keeps the tabs whole and leaves out, in turn, the distro, the package manager
+and the sources that aren't selected.
 
 ### Keys
 
@@ -190,7 +192,7 @@ Start typing to search. `✓` marks installed apps and `●` marks apps you've s
 | `space` | mark / unmark an app (marks stay while you search for more) |
 | `i` | install marked apps (or the selected one) |
 | `r` | remove marked apps (or the selected one) |
-| `u` | (Updates tab) update marked apps (or the selected one) |
+| `u` | (Updates tab) update the marked apps in the list, or the selected one when none of them has an update |
 | `U` | update everything |
 | `c` | clear all marks |
 | `v` | verify the files of marked (or the selected) installed apps |

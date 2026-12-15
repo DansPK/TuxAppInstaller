@@ -127,6 +127,12 @@ impl Package {
     pub fn key(&self) -> String {
         format!("{}:{}/{}", self.source.label(), self.repo, self.name)
     }
+
+    /// The same app in another list: the repo differs between tabs (pacman's
+    /// `extra` in Search is `local` in Installed, apt's Updates show the suite).
+    pub fn same_app(&self, other: &Package) -> bool {
+        self.tag() == other.tag() && self.name == other.name
+    }
 }
 
 /// What an install brings along, shown in the install popup.
@@ -584,20 +590,20 @@ pub fn search_source(b: &Backends, source: Source, query: &str) -> Vec<Package> 
 /// Apps of `category` from one source, to browse without a search query:
 /// repo and Flatpak apps from the catalogs, snaps from the store sections.
 pub fn browse_source(b: &Backends, catalog: &Catalog, source: Source, category: &str) -> Vec<Package> {
-    let installed = match source {
+    let installed: HashSet<String> = match source {
         // pacman installs "repo/name": keep what the enabled repos really have.
         Source::Repo if b.native == Some(Native::Pacman) => {
             return pacman::in_sync(catalog.browse(source, category, &HashSet::new()))
         }
+        // Not `installed()`: the Installed tab lists only what the user asked for.
         Source::Repo => match b.native {
-            Some(n) => native!(n, installed(b)),
-            None => Vec::new(),
+            Some(n) => native!(n, installed_names()),
+            None => HashSet::new(),
         },
-        Source::Flatpak => flatpak::installed(),
+        Source::Flatpak => flatpak::installed().into_iter().map(|p| p.name).collect(),
         Source::Snap => return snap::browse(appstream::snap_sections(category)),
         _ => return Vec::new(),
     };
-    let installed: HashSet<String> = installed.into_iter().map(|p| p.name).collect();
     catalog.browse(source, category, &installed)
 }
 
@@ -1253,6 +1259,25 @@ mod tests {
         println!("note: {:?}", d.note);
         println!("default: {:?}", install_cmds_with(&b, &pkgs, &d, d.optional_default));
         println!("switched: {:?}", install_cmds_with(&b, &pkgs, &d, !d.optional_default));
+    }
+
+    /// Prints every repo app category browse lists, with its installed flag
+    /// ("browse<TAB>name<TAB>1"), to compare with the package database
+    /// (`dpkg-query -W` on apt).
+    /// `cargo test -- --ignored live_browse_installed_flags --nocapture`
+    #[test]
+    #[ignore]
+    fn live_browse_installed_flags() {
+        let b = Backends::detect();
+        let (cat, errors) = within(None, || load_catalog(&b));
+        assert!(errors.is_empty(), "{errors:?}");
+        for (category, _, _) in CATEGORIES {
+            let (pkgs, errors) = within(None, || browse_source(&b, &cat, Source::Repo, category));
+            assert!(errors.is_empty(), "{category}: {errors:?}");
+            for p in pkgs {
+                println!("browse\t{}\t{}", p.name, u8::from(p.installed));
+            }
+        }
     }
 
     /// Browses every category on Arch and checks the results against pacman,
