@@ -30,12 +30,13 @@ fn parse_ss(out: &str, source: Source, installed: &HashSet<String>) -> Vec<Packa
     pkgs
 }
 
-fn installed_set() -> HashSet<String> {
+/// Every installed package name, dependencies too (category browse marks these).
+pub fn installed_names() -> HashSet<String> {
     lines_set(&output("pacman", ["-Qq"]))
 }
 
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    parse_ss(&output("pacman", search_args(q)), Source::Repo, &installed_set())
+    parse_ss(&output("pacman", search_args(q)), Source::Repo, &installed_names())
 }
 
 pub(super) fn search_args(q: &str) -> Vec<String> {
@@ -44,7 +45,7 @@ pub(super) fn search_args(q: &str) -> Vec<String> {
 
 pub fn aur_search(b: &Backends, q: &str) -> Vec<Package> {
     match &b.aur_helper {
-        Some(h) => parse_ss(&output(h, aur_search_args(q)), Source::Aur, &installed_set()),
+        Some(h) => parse_ss(&output(h, aur_search_args(q)), Source::Aur, &installed_names()),
         None => Vec::new(),
     }
 }
