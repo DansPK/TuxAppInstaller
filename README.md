@@ -138,7 +138,8 @@ Get-Content .\tux-app-installer-*-x86_64-pc-windows-msvc.sha256   # the hashes m
 ```
 
 Unzip it and put `tuxappins.exe` in a folder on your `PATH` (copy it as
-`tuxappinstaller.exe` too for the full name). Run it in Windows Terminal. Chocolatey needs
+`tuxappinstaller.exe` too for the full name). Run it in Windows Terminal (the classic
+console works too, with simpler symbols). Chocolatey needs
 administrator rights: open the terminal "as administrator", or install
 [gsudo](https://github.com/gerardog/gsudo) (`choco install gsudo`) and TuxAppInstaller will
 use it to ask for elevation only when installing. npm and pipx work on Windows too.
@@ -334,9 +335,16 @@ again the next time the list loads (`R`) or the popup opens; answers are kept fo
   confirm popup says so.
 - **Chocolatey needs administrator rights**: start `tuxappins` in a terminal opened "as
   administrator", or install [gsudo](https://github.com/gerardog/gsudo).
-- **Chocolatey installs aren't tested automatically**: CI reads real choco output on
-  Windows (search, info, installed, outdated, settings), but doesn't install anything.
-  Please report anything that looks wrong.
+- **Windows installs aren't tested automatically**: installing, updating and removing
+  with Chocolatey, npm and pipx was tried by hand on Windows 10 and 11, from an
+  administrator terminal and through gsudo. CI reads real choco output on Windows
+  (search, info, installed, outdated, settings), but doesn't install anything.
+- **pipx after an administrator terminal (Windows)**: pipx run as administrator, by
+  TuxAppInstaller in an administrator terminal or by hand, makes its folders
+  readable by administrators only. pipx then fails in a normal terminal with
+  `PermissionError: [Errno 13] Permission denied`. Use one kind of terminal for pipx (a
+  normal one with gsudo is enough for Chocolatey), or delete `%LOCALAPPDATA%\pipx` and
+  `%LOCALAPPDATA%\pip\cache` and install the pipx apps again.
 - **Dependency list**: not shown yet for dnf, yum and zypper (they list it themselves
   when they run). AUR packages show their direct dependencies only. Optional
   dependencies that are a group or a virtual name (pacman's `firefox-i18n`,
@@ -354,10 +362,6 @@ again the next time the list loads (`R`) or the popup opens; answers are kept fo
   Without the distro's catalog, the filter popup names the package to install (for example
   `archlinux-appstream-data`). Categories on openSUSE, Alpine and Void are untested.
 - **Building from source needs Rust 1.77.2 or newer.**
-
-### Next steps
-
-- Testing installs and the full app on real Windows machines.
 
 ## Development
 

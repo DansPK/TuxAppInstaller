@@ -10,9 +10,40 @@ use ratatui::widgets::{
 use ratatui::Frame;
 use std::collections::HashMap;
 
-// Plain ANSI colors so the app follows the terminal's own theme.
-const ACCENT: Color = Color::Blue;
+// Plain ANSI colors so the app follows the terminal's own theme. Windows
+// consoles draw (light) blue too dark to read on their dark backgrounds.
+const ACCENT: Color = if cfg!(windows) { Color::LightCyan } else { Color::Blue };
 const MUTED: Color = Color::DarkGray;
+/// The selection bar. Text on it uses [`ON_BAR`] instead of [`MUTED`],
+/// which is the same color and would vanish.
+const BAR: Color = Color::DarkGray;
+const ON_BAR: Color = Color::Gray;
+
+/// What the classic Windows console's fonts draw in place of the symbols
+/// they don't have (Windows Terminal, which has them, sets WT_SESSION).
+fn console_fallback(symbol: &str) -> Option<&'static str> {
+    Some(match symbol {
+        "╭" => "┌",
+        "╮" => "┐",
+        "╰" => "└",
+        "╯" => "┘",
+        "✓" | "🔒" => "√",
+        "✗" => "×",
+        "⚠" => "!",
+        _ => return None,
+    })
+}
+
+/// The classic console's old palette (Windows 10's PowerShell window) has
+/// dark red, green and blue that don't show on its dark blue background.
+fn console_color(color: Color) -> Color {
+    match color {
+        Color::Red => Color::LightRed,
+        Color::Green => Color::LightGreen,
+        Color::Blue | Color::LightBlue => Color::LightCyan,
+        other => other,
+    }
+}
 
 fn source_color(s: Source) -> Color {
     match s {
@@ -72,10 +103,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.show_help {
         draw_help(f, &mut app.help_scroll);
     }
+    let classic_console = cfg!(windows) && std::env::var_os("WT_SESSION").is_none();
     // Backstop for text drawn without `safe`: no control character reaches the terminal.
     for cell in f.buffer_mut().content.iter_mut() {
         if cell.symbol().chars().any(char::is_control) {
             cell.set_symbol(" ");
+        } else if let Some(s) = console_fallback(cell.symbol()).filter(|_| classic_console) {
+            cell.set_symbol(s);
+        }
+        if classic_console {
+            cell.fg = console_color(cell.fg);
         }
     }
 }
@@ -105,6 +142,7 @@ fn draw_header(f: &mut Frame, area: Rect, app: &App) {
     let pm = match (b.native, &b.brew) {
         (Some(n), _) => n.name(),
         (None, Some(_)) => "brew",
+        (None, None) if b.choco => "choco",
         (None, None) => "no system package manager",
     };
     let flt = &app.filter;
@@ -245,8 +283,13 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
     let items: Vec<ListItem> = app
         .visible
         .iter()
-        .map(|&i| {
+        .enumerate()
+        .map(|(row, &i)| {
             let p = &app.results[i];
+            let on_bar = app.list_state.selected() == Some(row);
+            let muted = Style::new().fg(if on_bar { ON_BAR } else { MUTED });
+            // Some consoles draw DIM text in the bar's color too.
+            let dim = if on_bar { Style::new() } else { Style::new().add_modifier(Modifier::DIM) };
             // Fixed vulnerabilities: a newer version (or this update) fixes them.
             let fixes = match app.vulns.get(&vuln::key(p)) {
                 Some(Ok(f)) => f.fixed,
@@ -267,8 +310,8 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
                 .into_iter()
                 .chain(match &p.new_version {
                     Some(new) => vec![
-                        Span::styled(p.version.clone(), Style::new().fg(MUTED)),
-                        Span::styled(" → ", Style::new().fg(MUTED)),
+                        Span::styled(p.version.clone(), muted),
+                        Span::styled(" → ", muted),
                         Span::styled(new.clone(), Style::new().fg(Color::Green)),
                         Span::styled(
                             match fixes {
@@ -279,19 +322,14 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
                             Style::new().fg(Color::Yellow),
                         ),
                     ],
-                    None => {
-                        vec![Span::styled(p.description.clone(), Style::new().add_modifier(Modifier::DIM))]
-                    }
+                    None => vec![Span::styled(p.description.clone(), dim)],
                 })
                 .collect::<Vec<_>>(),
             )))
         })
         .collect();
 
-    let list = List::new(items)
-        .block(block)
-        .highlight_symbol("› ")
-        .highlight_style(Style::new().bg(Color::DarkGray));
+    let list = List::new(items).block(block).highlight_symbol("› ").highlight_style(Style::new().bg(BAR));
     f.render_stateful_widget(list, area, &mut app.list_state);
     let rows = app.visible.len();
     scrollbar(f, area, rows, app.list_state.selected().unwrap_or(0), area.height.saturating_sub(2) as usize);
@@ -791,8 +829,13 @@ fn draw_filters(f: &mut Frame, app: &App, cursor: usize) {
                 FilterRow::AppsOnly => ("Apps only", check(flt.apps_only).trim_end().to_string()),
                 FilterRow::Category => ("Category", format!("‹ {} ›", flt.category.unwrap_or("any"))),
             };
-            let style = if i == cursor { Style::new().bg(Color::DarkGray) } else { Style::new() };
-            Line::from(vec![Span::styled(format!("{label:<11}"), muted), Span::raw(value)]).style(style)
+            let (style, label_color) =
+                if i == cursor { (Style::new().bg(BAR), ON_BAR) } else { (Style::new(), MUTED) };
+            Line::from(vec![
+                Span::styled(format!("{label:<11}"), Style::new().fg(label_color)),
+                Span::raw(value),
+            ])
+            .style(style)
         })
         .collect();
     lines.push(Line::default());
@@ -893,6 +936,15 @@ mod tests {
 
     fn text(lines: &[Line]) -> Vec<String> {
         lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+    }
+
+    #[test]
+    fn console_fallbacks_fit_one_column() {
+        // 🔒 is two columns wide; the cell after it is already blank.
+        for s in ["╭", "╯", "✓", "🔒", "✗", "⚠"] {
+            assert_eq!(console_fallback(s).map(|f| f.chars().count()), Some(1), "{s}");
+        }
+        assert_eq!(console_fallback("→"), None);
     }
 
     #[test]
