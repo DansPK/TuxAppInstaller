@@ -3,6 +3,7 @@
 use super::json::Json;
 use super::*;
 use std::path::Path;
+use std::sync::OnceLock;
 
 const REPO: &str = "pypi";
 
@@ -205,12 +206,24 @@ pub fn details(b: &Backends, p: &Package) -> Vec<(String, String)> {
 }
 
 pub fn externally_managed() -> bool {
-    let path = output("python3", [
-        "-c",
-        "import sys, sysconfig; print(sysconfig.get_path('stdlib') if sys.prefix == sys.base_prefix else '')",
-    ]);
-    let path = path.trim();
-    !path.is_empty() && Path::new(path).join("EXTERNALLY-MANAGED").is_file()
+    // Asked once: it starts python. Not kept when python prints nothing (a
+    // virtualenv, or the command failed or was cancelled).
+    static STDLIB: OnceLock<String> = OnceLock::new();
+    let path = match STDLIB.get() {
+        Some(p) => p.clone(),
+        None => {
+            let path = output("python3", [
+                "-c",
+                "import sys, sysconfig; print(sysconfig.get_path('stdlib') if sys.prefix == sys.base_prefix else '')",
+            ]);
+            let path = path.trim().to_string();
+            if !path.is_empty() {
+                let _ = STDLIB.set(path.clone());
+            }
+            path
+        }
+    };
+    !path.is_empty() && Path::new(&path).join("EXTERNALLY-MANAGED").is_file()
 }
 
 fn commands(b: &Backends, pkgs: &[Package], pipx: &str, pip: &[&str]) -> Cmds {

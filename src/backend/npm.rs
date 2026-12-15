@@ -8,6 +8,7 @@ use super::json::Json;
 use super::*;
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::OnceLock;
 
 const REPO: &str = "npm";
 const CHECKSUM_NOTE: &str =
@@ -330,7 +331,17 @@ fn npm_with_prefix(
 }
 
 fn global_prefix() -> String {
-    run(&["prefix", "-g"]).trim().to_string()
+    // Asked once: it starts node, and the command builders ask often. Not
+    // kept when empty (failed or cancelled).
+    static PREFIX: OnceLock<String> = OnceLock::new();
+    if let Some(p) = PREFIX.get() {
+        return p.clone();
+    }
+    let prefix = run(&["prefix", "-g"]).trim().to_string();
+    if !prefix.is_empty() {
+        let _ = PREFIX.set(prefix.clone());
+    }
+    prefix
 }
 
 /// True when the current user can install into `prefix` without root.

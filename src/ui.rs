@@ -58,7 +58,7 @@ pub fn draw(f: &mut Frame, app: &mut App) {
         draw_filters(f, app, row);
     }
     if app.show_help {
-        draw_help(f);
+        draw_help(f, &mut app.help_scroll);
     }
 }
 
@@ -248,7 +248,8 @@ fn draw_list(f: &mut Frame, area: Rect, app: &mut App) {
 
 /// Thin scrollbar on the right border, only when the content overflows.
 fn scrollbar(f: &mut Frame, area: Rect, content: usize, position: usize, viewport: usize) {
-    if content <= viewport {
+    // ratatui's scrollbar panics in an area with no columns.
+    if content <= viewport || area.width == 0 {
         return;
     }
     let mut state = ScrollbarState::new(content).position(position).viewport_content_length(viewport);
@@ -411,6 +412,17 @@ fn centered(area: Rect, w: u16, h: u16) -> Rect {
     let w = w.min(area.width);
     let h = h.min(area.height);
     Rect::new(area.x + (area.width - w) / 2, area.y + (area.height - h) / 2, w, h)
+}
+
+/// A popup of `lines` in `block`, `width` columns wide (at most the
+/// screen) and as tall as the lines wrap to there. Returns its centered
+/// area (at most the screen), the paragraph, and the rows it needs.
+fn popup<'a>(f: &Frame, block: Block<'a>, lines: Vec<Line<'a>>, width: u16) -> (Rect, Paragraph<'a>, usize) {
+    let w = width.min(f.area().width);
+    let inner = block.inner(Rect::new(0, 0, w, 3)).width;
+    let p = Paragraph::new(lines).block(block).wrap(Wrap { trim: false });
+    let rows = p.line_count(inner);
+    (centered(f.area(), w, rows.try_into().unwrap_or(u16::MAX)), p, rows)
 }
 
 /// What protects this download: the package manager's signature checks and,
@@ -591,22 +603,25 @@ fn deps_lines(c: &Confirm, max: usize) -> Vec<Line<'static>> {
     lines
 }
 
-fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
-    const MAX_ROWS: usize = 12;
-    let (verb, color) = match c.kind {
+fn verb_color(kind: ActionKind) -> (&'static str, Color) {
+    match kind {
         ActionKind::Install => ("Install", ACCENT),
         ActionKind::Remove => ("Remove", Color::Red),
         ActionKind::Update => ("Update", Color::Green),
         ActionKind::Verify => ("Verify", ACCENT),
-    };
+    }
+}
 
+/// The confirm popup's text, listing at most `max` apps and dependencies.
+fn confirm_lines(c: &Confirm, app: &App, max: usize) -> Vec<Line<'static>> {
+    let (verb, _) = verb_color(c.kind);
     let title = match c.pkgs.len() {
         0 => "Update the whole system?".to_string(),
         1 => format!("{verb} this app?"),
         n => format!("{verb} these {n} apps?"),
     };
     let mut lines = vec![Line::from(Span::styled(title, Style::new().bold())), Line::default()];
-    for p in c.pkgs.iter().take(MAX_ROWS) {
+    for p in c.pkgs.iter().take(max) {
         lines.push(Line::from(
             vec![
                 Span::styled(format!("  {:<8}", p.tag()), Style::new().fg(source_color(p.source))),
@@ -620,9 +635,9 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
             .collect::<Vec<_>>(),
         ));
     }
-    if c.pkgs.len() > MAX_ROWS {
+    if c.pkgs.len() > max {
         lines.push(Line::from(Span::styled(
-            format!("  … and {} more", c.pkgs.len() - MAX_ROWS),
+            format!("  … and {} more", c.pkgs.len() - max),
             Style::new().fg(MUTED),
         )));
     }
@@ -639,7 +654,7 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
     }
     if c.kind == ActionKind::Install {
         lines.push(Line::default());
-        lines.extend(deps_lines(c, MAX_ROWS));
+        lines.extend(deps_lines(c, max));
     }
     if let Some(note) = &c.note {
         lines.push(Line::default());
@@ -654,13 +669,19 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
         lines.extend(vuln_lines(c.pkgs.iter().chain(deps), &app.vulns));
     }
     lines.push(Line::default());
-    for cmd in c.commands() {
-        lines.push(Line::from(Span::styled(format!("$ {}", cmd.join(" ")), Style::new().fg(MUTED))));
+    if app.preparing {
+        lines.push(Line::from(Span::styled("preparing the commands…", Style::new().fg(MUTED))));
+    } else {
+        for cmd in c.commands() {
+            lines.push(Line::from(Span::styled(format!("$ {}", cmd.join(" ")), Style::new().fg(MUTED))));
+        }
     }
     lines.push(Line::default());
     let (auto, auto_color) = if c.auto { ("on", Color::Green) } else { ("off", MUTED) };
+    // `y` waits for the commands.
+    let yes = if app.preparing { MUTED } else { Color::Green };
     lines.push(Line::from(vec![
-        Span::styled("y", Style::new().fg(Color::Green).bold()),
+        Span::styled("y", Style::new().fg(yes).bold()),
         Span::raw(" yes    "),
         Span::styled("n", Style::new().fg(Color::Red).bold()),
         Span::raw(" no    "),
@@ -668,19 +689,30 @@ fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
         Span::raw(" auto-answer prompts: "),
         Span::styled(auto, Style::new().fg(auto_color).bold()),
     ]));
+    lines
+}
 
-    let width = 72u16;
-    let inner_w = (width - 4) as usize;
-    // Account for long command lines wrapping.
-    let height: usize = lines.iter().map(|l| l.width().max(1).div_ceil(inner_w)).sum::<usize>() + 2;
-    let area = centered(f.area(), width, height as u16);
-    f.render_widget(Clear, area);
+fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
+    let (verb, color) = verb_color(c.kind);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(color))
         .padding(ratatui::widgets::Padding::horizontal(1))
         .title(Span::styled(format!(" {verb} "), Style::new().fg(color).bold()));
-    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+    // List fewer apps and dependencies until the popup fits the screen.
+    let room = f.area().height as usize;
+    let mut max = 12;
+    let (area, p, rows) = loop {
+        let (area, p, rows) = popup(f, block.clone(), confirm_lines(c, app, max), 72);
+        if rows <= room || max == 0 {
+            break (area, p, rows);
+        }
+        max -= 1;
+    };
+    // Still too tall: keep the end (the command and the keys) in view.
+    let hidden = rows.saturating_sub(area.height as usize).try_into().unwrap_or(u16::MAX);
+    f.render_widget(Clear, area);
+    f.render_widget(p.scroll((hidden, 0)), area);
 }
 
 fn draw_filters(f: &mut Frame, app: &App, cursor: usize) {
@@ -728,16 +760,15 @@ fn draw_filters(f: &mut Frame, app: &App, cursor: usize) {
         Span::styled(" close", muted),
     ]));
 
-    let width = 60u16;
-    let inner_w = (width - 4) as usize;
-    let height: usize = lines.iter().map(|l| l.width().max(1).div_ceil(inner_w)).sum::<usize>() + 2;
-    let area = centered(f.area(), width, height as u16);
-    f.render_widget(Clear, area);
     let block = panel("Filters".into(), true).padding(ratatui::widgets::Padding::horizontal(1));
-    f.render_widget(Paragraph::new(lines).block(block).wrap(Wrap { trim: false }), area);
+    let (area, p, _) = popup(f, block, lines, 60);
+    f.render_widget(Clear, area);
+    f.render_widget(p, area);
 }
 
-fn draw_help(f: &mut Frame) {
+/// Key help. Taller than the screen, it scrolls by `scroll` rows (↑↓ pgup
+/// pgdn), which stops at the end.
+fn draw_help(f: &mut Frame, scroll: &mut u16) {
     let rows = [
         ("Search box", ""),
         ("  type", "search every source"),
@@ -778,7 +809,11 @@ fn draw_help(f: &mut Frame) {
         ("  a", "auto-answer the package manager's prompts"),
         ("  o", "install optional dependencies too"),
     ];
-    let area = centered(f.area(), 56, rows.len() as u16 + 4);
+    let height = rows.len() as u16 + 4;
+    // Wide enough for the longest description.
+    let area = centered(f.area(), 64, height);
+    let hidden = height.saturating_sub(area.height);
+    *scroll = (*scroll).min(hidden);
     f.render_widget(Clear, area);
     let lines: Vec<Line> = rows
         .iter()
@@ -793,10 +828,10 @@ fn draw_help(f: &mut Frame) {
             }
         })
         .collect();
-    let block = panel("Keys".into(), true).title_bottom(
-        Line::from(Span::styled(" press any key ", Style::new().fg(MUTED))).alignment(Alignment::Center),
-    );
-    f.render_widget(Paragraph::new(lines).block(block), area);
+    let hint = if hidden > 0 { " ↑↓ pgup pgdn scroll · other keys close " } else { " press any key " };
+    let block = panel("Keys".into(), true)
+        .title_bottom(Line::from(Span::styled(hint, Style::new().fg(MUTED))).alignment(Alignment::Center));
+    f.render_widget(Paragraph::new(lines).block(block).scroll((*scroll, 0)), area);
 }
 
 #[cfg(test)]
@@ -844,5 +879,142 @@ mod tests {
         );
         // Not checked yet (the dependency list just arrived): nothing to say.
         assert!(vuln_lines([&pkg("curl", "8.0")], &vulns).is_empty());
+    }
+
+    // ---- popups at every terminal size (#17, #18) ----
+
+    fn popup_app() -> App {
+        let mut b = crate::backend::test_backends(crate::backend::Native::Pacman);
+        b.flatpak = false;
+        b.snap = false;
+        App::new(b, String::new(), true)
+    }
+
+    fn screen(app: &mut App, w: u16, h: u16) -> String {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut t = Terminal::new(TestBackend::new(w, h)).unwrap();
+        t.draw(|f| draw(f, app)).unwrap();
+        let buf = t.backend().buffer();
+        (0..h).map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>() + "\n").collect()
+    }
+
+    /// 12 apps that bring 20 packages and 8 optional ones.
+    fn big_confirm() -> Confirm {
+        let pkgs: Vec<Package> = (0..12)
+            .map(|i| Package::new(Source::Repo, "extra", format!("app{i}"), "1.0-1", "", false))
+            .collect();
+        let deps = crate::backend::Deps {
+            new: (0..20)
+                .map(|i| Package::new(Source::Repo, "extra", format!("libdep{i}"), "1", "", false))
+                .collect(),
+            optional: (0..8).map(|i| (format!("opt{i}"), "does something optional".to_string())).collect(),
+            optional_default: false,
+            note: None,
+        };
+        let b = crate::backend::test_backends(crate::backend::Native::Pacman);
+        Confirm {
+            kind: ActionKind::Install,
+            cmds: vec![crate::backend::install_cmds(&b, &pkgs).unwrap().remove(0)],
+            pkgs,
+            skipped: 0,
+            note: None,
+            auto: true,
+            deps: Some(Ok(deps)),
+            optional: false,
+        }
+    }
+
+    #[test]
+    fn help_scrolls_to_the_end_at_80x24() {
+        use ratatui::crossterm::event::{KeyCode, KeyEvent};
+        let mut app = popup_app();
+        app.show_help = true;
+        assert!(screen(&mut app, 80, 24).contains("Search box"));
+        for _ in 0..3 {
+            app.on_key(KeyEvent::from(KeyCode::PageDown));
+        }
+        let s = screen(&mut app, 80, 24);
+        assert!(app.show_help, "pgdn scrolls the help, it doesn't close it");
+        assert!(s.contains("Confirm popup") && s.contains("install optional dependencies too"), "{s}");
+        app.on_key(KeyEvent::from(KeyCode::Esc));
+        assert!(!app.show_help);
+    }
+
+    #[test]
+    fn confirm_popup_with_many_apps_shows_command_and_keys() {
+        let mut app = popup_app();
+        app.confirm = Some(big_confirm());
+        for (w, h) in [(80, 24), (100, 30), (60, 20)] {
+            let s = screen(&mut app, w, h);
+            assert!(s.contains("$ sudo pacman"), "{w}x{h}: the command that will run is cut off\n{s}");
+            assert!(s.contains("auto-answer"), "{w}x{h}: the y/n/a key line is cut off\n{s}");
+            assert!(s.contains("more"), "{w}x{h}: shortened lists say how many are left out\n{s}");
+        }
+        // With room to spare nothing is left out.
+        let s = screen(&mut app, 120, 60);
+        assert!(s.contains("app11") && s.contains("opt5"), "{s}");
+    }
+
+    #[test]
+    fn confirm_popup_keys_show_on_narrow_terminals() {
+        let mut app = popup_app();
+        let mut c = big_confirm();
+        c.pkgs.truncate(1);
+        c.cmds = crate::backend::install_cmds(
+            &crate::backend::test_backends(crate::backend::Native::Pacman),
+            &c.pkgs,
+        )
+        .unwrap();
+        c.deps = Some(Ok(crate::backend::Deps::default()));
+        app.confirm = Some(c);
+        for (w, h) in [(60, 24), (50, 20), (40, 12)] {
+            let s = screen(&mut app, w, h);
+            assert!(
+                s.contains("auto-answer") || s.contains("y yes"),
+                "{w}x{h}: the y/n key line is cut off\n{s}"
+            );
+        }
+        // Tall enough: the whole popup shows, title included.
+        let s = screen(&mut app, 60, 24);
+        assert!(s.contains("Install this app?") && s.contains("$ sudo pacman"), "{s}");
+    }
+
+    #[test]
+    fn popups_draw_at_any_size() {
+        use ratatui::{backend::TestBackend, Terminal};
+        let mut app = popup_app();
+        app.results = vec![
+            Package::new(
+                Source::Repo,
+                "extra",
+                "日本語のパッケージ名",
+                "1.0",
+                "説明 wide ＷＩＤＥ text",
+                true,
+            ),
+            Package::update(Source::Aur, "aur", "x".repeat(300).as_str(), "1", "2"),
+        ];
+        app.visible = vec![0, 1];
+        app.list_state.select(Some(0));
+        app.query = "日本語 query that is quite long indeed".into();
+        app.cursor = 5;
+        let mut t = Terminal::new(TestBackend::new(1, 1)).unwrap();
+        // Every tiny size, where layouts run out of room, and some larger ones.
+        let widths: Vec<u16> = (0..12).chain([16, 24, 40, 56, 60, 64, 72, 80, 89]).collect();
+        let heights: Vec<u16> = (0..12).chain([14, 18, 24, 30, 44]).collect();
+        for mode in 0..4 {
+            app.confirm = (mode == 1).then(big_confirm);
+            app.filter_popup = (mode == 2).then_some(3);
+            app.show_help = mode == 3;
+            for &w in &widths {
+                for &h in &heights {
+                    t.backend_mut().resize(w, h);
+                    let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        t.draw(|f| draw(f, &mut app)).is_ok()
+                    }));
+                    assert!(matches!(drawn, Ok(true)), "drawing fails at {w}x{h}, popup {mode}");
+                }
+            }
+        }
     }
 }
