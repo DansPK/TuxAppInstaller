@@ -11,21 +11,37 @@ use ratatui::Frame;
 use std::collections::HashMap;
 
 // Plain ANSI colors so the app follows the terminal's own theme. Windows
-// consoles draw plain blue too dark to read on their dark backgrounds.
-const ACCENT: Color = if cfg!(windows) { Color::LightBlue } else { Color::Blue };
+// consoles draw (light) blue too dark to read on their dark backgrounds.
+const ACCENT: Color = if cfg!(windows) { Color::LightCyan } else { Color::Blue };
 const MUTED: Color = Color::DarkGray;
 /// The selection bar. Text on it uses [`ON_BAR`] instead of [`MUTED`],
 /// which is the same color and would vanish.
 const BAR: Color = Color::DarkGray;
 const ON_BAR: Color = Color::Gray;
 
-/// Rounded corners, except in the classic Windows console, whose fonts
-/// don't have them (Windows Terminal sets WT_SESSION).
-fn border_type() -> BorderType {
-    if cfg!(windows) && std::env::var_os("WT_SESSION").is_none() {
-        BorderType::Plain
-    } else {
-        BorderType::Rounded
+/// What the classic Windows console's fonts draw in place of the symbols
+/// they don't have (Windows Terminal, which has them, sets WT_SESSION).
+fn console_fallback(symbol: &str) -> Option<&'static str> {
+    Some(match symbol {
+        "╭" => "┌",
+        "╮" => "┐",
+        "╰" => "└",
+        "╯" => "┘",
+        "✓" | "🔒" => "√",
+        "✗" => "×",
+        "⚠" => "!",
+        _ => return None,
+    })
+}
+
+/// The classic console's old palette (Windows 10's PowerShell window) has
+/// dark red, green and blue that don't show on its dark blue background.
+fn console_color(color: Color) -> Color {
+    match color {
+        Color::Red => Color::LightRed,
+        Color::Green => Color::LightGreen,
+        Color::Blue | Color::LightBlue => Color::LightCyan,
+        other => other,
     }
 }
 
@@ -56,7 +72,7 @@ fn safe(mut line: Line) -> Line {
 
 fn panel(title: String, focused: bool) -> Block<'static> {
     Block::bordered()
-        .border_type(border_type())
+        .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(if focused { ACCENT } else { MUTED }))
         .title(Span::styled(format!(" {title} "), Style::new().bold()))
 }
@@ -87,10 +103,16 @@ pub fn draw(f: &mut Frame, app: &mut App) {
     if app.show_help {
         draw_help(f, &mut app.help_scroll);
     }
+    let classic_console = cfg!(windows) && std::env::var_os("WT_SESSION").is_none();
     // Backstop for text drawn without `safe`: no control character reaches the terminal.
     for cell in f.buffer_mut().content.iter_mut() {
         if cell.symbol().chars().any(char::is_control) {
             cell.set_symbol(" ");
+        } else if let Some(s) = console_fallback(cell.symbol()).filter(|_| classic_console) {
+            cell.set_symbol(s);
+        }
+        if classic_console {
+            cell.fg = console_color(cell.fg);
         }
     }
 }
@@ -764,7 +786,7 @@ fn confirm_lines(c: &Confirm, app: &App, max: usize) -> Vec<Line<'static>> {
 fn draw_confirm(f: &mut Frame, c: &Confirm, app: &App) {
     let (verb, color) = verb_color(c.kind);
     let block = Block::bordered()
-        .border_type(border_type())
+        .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(color))
         .padding(ratatui::widgets::Padding::horizontal(1))
         .title(Span::styled(format!(" {verb} "), Style::new().fg(color).bold()));
@@ -914,6 +936,15 @@ mod tests {
 
     fn text(lines: &[Line]) -> Vec<String> {
         lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+    }
+
+    #[test]
+    fn console_fallbacks_fit_one_column() {
+        // 🔒 is two columns wide; the cell after it is already blank.
+        for s in ["╭", "╯", "✓", "🔒", "✗", "⚠"] {
+            assert_eq!(console_fallback(s).map(|f| f.chars().count()), Some(1), "{s}");
+        }
+        assert_eq!(console_fallback("→"), None);
     }
 
     #[test]
