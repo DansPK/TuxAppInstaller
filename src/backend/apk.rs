@@ -17,8 +17,11 @@ fn installed_set() -> HashSet<String> {
 
 /// `apk search -v`: "neovim-0.12.2-r1 - Vim-fork focused on ..."
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    let args = ["search", "-v"].into_iter().chain(q.split_whitespace());
-    parse_search(&output("apk", args), &installed_set())
+    parse_search(&output("apk", search_args(q)), &installed_set())
+}
+
+pub(super) fn search_args(q: &str) -> Vec<String> {
+    query_args(&["search", "-v"], q.split_whitespace())
 }
 
 fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {

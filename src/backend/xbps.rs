@@ -29,7 +29,13 @@ fn parse_list(out: &str) -> HashMap<String, (String, String)> {
 
 /// `xbps-query -Rs`: "[*] neovim-0.12.7_1   Fork of Vim ..." ([*] = installed)
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    parse_search(&output("xbps-query", ["-Rs", q]))
+    parse_search(&output("xbps-query", search_args(q)))
+}
+
+/// The pattern is the value of `-s`, so it is never read as an option
+/// (and a `--` would be taken as the pattern).
+pub(super) fn search_args(q: &str) -> [&str; 2] {
+    ["-Rs", q]
 }
 
 fn parse_search(out: &str) -> Vec<Package> {

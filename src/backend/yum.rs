@@ -13,8 +13,11 @@ fn strip_arch(s: &str) -> &str {
 
 /// `yum search` output: "name.arch : summary" (plus "=== ... ===" headers).
 pub fn search(_b: &Backends, q: &str) -> Vec<Package> {
-    let args = ["-q", "search"].into_iter().chain(q.split_whitespace());
-    parse_search(&output("yum", args), &rpm_installed())
+    parse_search(&output("yum", search_args(q)), &rpm_installed())
+}
+
+pub(super) fn search_args(q: &str) -> Vec<String> {
+    query_args(&["-q", "search"], q.split_whitespace())
 }
 
 fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {

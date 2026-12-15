@@ -26,8 +26,11 @@ fn with_display(mut p: Package, name: String) -> Package {
 }
 
 pub fn search(q: &str) -> Vec<Package> {
-    let out = output("flatpak", ["search", "--columns=application,name,description,version,remotes", q]);
-    parse_search(&out, &installed_set())
+    parse_search(&output("flatpak", search_args(q)), &installed_set())
+}
+
+pub(super) fn search_args(q: &str) -> Vec<String> {
+    query_args(&["search", "--columns=application,name,description,version,remotes"], [q])
 }
 
 fn parse_search(out: &str, installed: &HashSet<String>) -> Vec<Package> {
