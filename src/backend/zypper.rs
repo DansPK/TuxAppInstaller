@@ -25,6 +25,11 @@ fn parse_search(out: &str) -> Vec<Package> {
         .collect()
 }
 
+/// Every installed package name, dependencies too (category browse marks these).
+pub fn installed_names() -> HashSet<String> {
+    super::dnf::installed_names()
+}
+
 /// User-installed packages ("i+"); everything installed if none are marked.
 pub fn installed(_b: &Backends) -> Vec<Package> {
     parse_installed(&output("zypper", ["-q", "--no-refresh", "search", "-i", "-t", "package"]))
