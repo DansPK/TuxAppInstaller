@@ -14,7 +14,7 @@ body:
     attributes:
       label: TuxAppInstaller version
       description: Output of `tuxappins --version`
-      placeholder: tuxappins 0.5.1
+      placeholder: tuxappins 0.5.2
     validations:
       required: true
   - type: input
