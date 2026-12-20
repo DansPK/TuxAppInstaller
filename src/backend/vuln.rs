@@ -423,7 +423,7 @@ fn with_epoch(old: &str, new: &str) -> String {
 /// name -> (source name, source version).
 fn source_names(eco: &str, pkgs: &[&Package]) -> HashMap<String, (String, String)> {
     let names = |installed: Option<bool>| -> Vec<String> {
-        pkgs.iter().filter(|p| installed.map_or(true, |i| p.installed == i)).map(|p| p.name.clone()).collect()
+        pkgs.iter().filter(|p| installed.is_none_or(|i| p.installed == i)).map(|p| p.name.clone()).collect()
     };
     let mut map = HashMap::new();
     if eco.starts_with("Debian") || eco.starts_with("Ubuntu") {
@@ -619,29 +619,30 @@ fn parse_arch(text: &str) -> Option<Vec<Avg>> {
 /// Groups that affect `p`: not "Not affected", and no fix yet or `p` older
 /// than the fix. For an update, only fixes the update reaches count.
 fn arch_vulns(avgs: &[Avg], p: &Package) -> Vec<Vuln> {
-    let mut vulns: Vec<Vuln> =
-        avgs.iter()
-            .filter(|a| a.status != "Not affected" && a.packages.contains(&p.name))
-            .filter(|a| a.fixed.as_deref().map_or(true, |f| vercmp(&p.version, f) == Ordering::Less))
-            .map(|a| {
-                let fix = a.fixed.clone().filter(|f| {
-                    p.new_version.as_deref().map_or(true, |new| vercmp(new, f) != Ordering::Less)
-                });
-                let cves = match a.issues.as_slice() {
-                    [] => String::new(),
-                    [one] => one.clone(),
-                    [first, rest @ ..] => format!("{first} +{} more", rest.len()),
-                };
-                let what = [&a.severity, &a.kind].into_iter().filter(|s| !s.eq_ignore_ascii_case("unknown"));
-                let what = what.map(String::as_str).collect::<Vec<_>>().join(" ");
-                let about = match (what.is_empty(), cves.is_empty()) {
-                    (true, _) => cves,
-                    (false, true) => what,
-                    (false, false) => format!("{what} ({cves})"),
-                };
-                Vuln { id: a.id.clone(), fix, about }
-            })
-            .collect();
+    let mut vulns: Vec<Vuln> = avgs
+        .iter()
+        .filter(|a| a.status != "Not affected" && a.packages.contains(&p.name))
+        .filter(|a| a.fixed.as_deref().is_none_or(|f| vercmp(&p.version, f) == Ordering::Less))
+        .map(|a| {
+            let fix = a
+                .fixed
+                .clone()
+                .filter(|f| p.new_version.as_deref().is_none_or(|new| vercmp(new, f) != Ordering::Less));
+            let cves = match a.issues.as_slice() {
+                [] => String::new(),
+                [one] => one.clone(),
+                [first, rest @ ..] => format!("{first} +{} more", rest.len()),
+            };
+            let what = [&a.severity, &a.kind].into_iter().filter(|s| !s.eq_ignore_ascii_case("unknown"));
+            let what = what.map(String::as_str).collect::<Vec<_>>().join(" ");
+            let about = match (what.is_empty(), cves.is_empty()) {
+                (true, _) => cves,
+                (false, true) => what,
+                (false, false) => format!("{what} ({cves})"),
+            };
+            Vuln { id: a.id.clone(), fix, about }
+        })
+        .collect();
     vulns.sort_by_key(|v| v.fix.is_none());
     vulns
 }

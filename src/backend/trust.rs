@@ -328,7 +328,7 @@ pub(crate) fn checksum_report(pkgbuild: &str, arch: &str) -> String {
             used.push(algo);
         }
         for (i, s) in src.iter().enumerate() {
-            if sums.get(i).map_or(true, |v| v == "SKIP") {
+            if sums.get(i).is_none_or(|v| v == "SKIP") {
                 skipped += 1;
                 let vcs = ["git+", "svn+", "hg+", "bzr+", "fossil+"].iter().any(|p| s.contains(p))
                     || s.ends_with(".git");
@@ -369,10 +369,8 @@ fn bash_arrays(text: &str) -> Vec<(String, Vec<String>)> {
         let body = &rest[eq + 2..];
         let (words, used) = words_until_paren(body);
         // Only top-level assignments (start of a line, possibly indented).
-        let line_start = before[..before.len() - name.len()]
-            .chars()
-            .last()
-            .map_or(true, |c| matches!(c, '\n' | ' ' | '\t'));
+        let line_start =
+            before[..before.len() - name.len()].chars().last().is_none_or(|c| matches!(c, '\n' | ' ' | '\t'));
         if !name.is_empty() && line_start {
             out.push((name, words));
         }

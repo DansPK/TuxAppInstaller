@@ -590,7 +590,7 @@ impl App {
         let mut todo: Vec<Package> = Vec::new();
         for p in pkgs {
             let key = backend::vuln::key(p);
-            if self.vulns.get(&key).map_or(true, backend::vuln::failed) {
+            if self.vulns.get(&key).is_none_or(backend::vuln::failed) {
                 self.vulns.insert(key, Err("? checking for known vulnerabilities…".into()));
                 todo.push(p.clone());
             }
@@ -618,9 +618,9 @@ impl App {
             .iter()
             .enumerate()
             .filter(|(_, p)| f.sources.is_empty() || f.sources.contains(&p.source))
-            .filter(|(_, p)| self.view != View::Search || f.installed.map_or(true, |i| p.installed == i))
+            .filter(|(_, p)| self.view != View::Search || f.installed.is_none_or(|i| p.installed == i))
             .filter(|(_, p)| !f.apps_only || self.catalog.is_app(p))
-            .filter(|(_, p)| category.map_or(true, |c| self.catalog.categories(p).contains(&c)))
+            .filter(|(_, p)| category.is_none_or(|c| self.catalog.categories(p).contains(&c)))
             .filter(|(_, p)| {
                 !local
                     || p.name.to_lowercase().contains(&q)

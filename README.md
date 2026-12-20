@@ -146,7 +146,7 @@ use it to ask for elevation only when installing. npm and pipx work on Windows t
 
 ### From source (any distro, macOS or Windows)
 
-You need [Rust](https://www.rust-lang.org/tools/install) 1.77.2 or newer.
+You need [Rust](https://www.rust-lang.org/tools/install) 1.88 or newer.
 
 ```sh
 git clone https://github.com/DansPK/TuxAppInstaller.git
@@ -361,7 +361,7 @@ again the next time the list loads (`R`) or the popup opens; answers are kept fo
   category is chosen (the list title says so). Snaps get a category only when browsing.
   Without the distro's catalog, the filter popup names the package to install (for example
   `archlinux-appstream-data`). Categories on openSUSE, Alpine and Void are untested.
-- **Building from source needs Rust 1.77.2 or newer.**
+- **Building from source needs Rust 1.88 or newer.**
 
 ## Development
 
@@ -373,7 +373,7 @@ cargo fmt
 ```
 
 CI runs all of these on every push, and also checks that the code still builds with the
-minimum supported Rust version (1.77.2, the first with safe argument quoting for
+minimum supported Rust version (1.88, required by ratatui; it also has the safe argument quoting for
 Windows `.cmd` programs like npm). CI also builds and tests on Windows. Pushing a tag like `v0.2.0` builds static
 binaries and attaches them to a GitHub release. CI also audits the Rust dependencies with
 `cargo audit` when `Cargo.lock` or `Cargo.toml` changes, and weekly.
