@@ -30,6 +30,7 @@ whether it is signed and free of known vulnerabilities:
 - [How it works](#how-it-works)
 - [Vulnerability checks](#vulnerability-checks)
 - [Known limitations](#known-limitations)
+- [Roadmap](#roadmap)
 - [Development](#development)
 - [Contributing](#contributing)
 - [License](#license)
@@ -440,6 +441,14 @@ list loads (`R`) or the popup opens.
   `archlinux-appstream-data`). Categories on openSUSE, Alpine and Void are untested.
 - **Building from source needs Rust 1.88 or newer.** The prebuilt binaries don't need
   Rust.
+
+## Roadmap
+
+What's planned next, from 0.5.4 to 1.0, is in [docs/ROADMAP.md](docs/ROADMAP.md):
+refresh and correct security checks, popular software by category, script installs,
+mouse support, exporting your apps to other systems, an install generator, AppImage and
+Nix, firmware updates and publishing to package managers. The roadmap is subject to
+change.
 
 ## Development
 
